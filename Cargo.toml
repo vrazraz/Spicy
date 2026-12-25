@@ -7,9 +7,11 @@ license = "MIT"
 repository = "https://github.com/razrazmv/Spaci"
 
 [dependencies]
-eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
-egui = "0.29"
-egui-phosphor = "0.7"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.31"
+egui-phosphor = "0.9"
+ahash = "0.8"
+hashbrown = { version = "0.17", default-features = false }
 mimalloc = { version = "0.1", default-features = false }
 rayon = "1.10"
 crossbeam-channel = "0.5"
@@ -21,8 +23,11 @@ trash = "5"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
@@ -32,6 +37,7 @@ windows = { version = "0.58", features = [
 winres = "0.1"
 
 [features]
+bench = ["windows/Win32_System_ProcessStatus"]
 dhat-profile = ["dep:dhat"]
 
 [dependencies.dhat]

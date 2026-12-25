@@ -35,17 +35,19 @@ impl FlatFile {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FlatDir {
-    pub name: NameId,            // 4
-    pub size: u64,               // 8 — recursive total (includes tiny files)
-    pub children_start: u32,     // 4 — index into tree.children
-    pub children_end: u32,       // 4
-    pub file_count: u32,         // 4 — recursive (includes tiny)
-    pub dir_count: u32,          // 4 — recursive
-    pub tiny_files_size: u64,    // 8 — sum of direct files < TINY_THRESHOLD
-    pub tiny_files_count: u32,   // 4 — count of direct files < TINY_THRESHOLD
-    pub accessible: bool,        // 1
+    pub name: NameId,          // 4
+    pub size: u64,             // 8 — recursive total (includes tiny files)
+    pub children_start: u32,   // 4 — index into tree.children
+    pub children_end: u32,     // 4
+    pub file_count: u32,       // 4 — recursive (includes tiny)
+    pub dir_count: u32,        // 4 — recursive
+    pub tiny_files_size: u64,  // 8 — sum of direct files < TINY_THRESHOLD
+    pub tiny_files_count: u32, // 4 — count of direct files < TINY_THRESHOLD
+    pub accessible: bool,      // 1
+    /// Deletions preserve slot indices, so a changed child can violate size order.
+    pub changed: bool,
 }
 // ~48 bytes after padding
 
@@ -78,10 +80,6 @@ impl FsTree {
             ChildRef::Subdir(i) => self.dirs.get(i as usize).map(|d| d.size).unwrap_or(0),
             ChildRef::File(i) => self.files.get(i as usize).map(|f| f.size()).unwrap_or(0),
         }
-    }
-
-    pub fn child_is_dir(&self, c: &ChildRef) -> bool {
-        matches!(c, ChildRef::Subdir(_))
     }
 
     /// Remove the node at `path` (relative to ROOT_DIR) from the tree. Parent
@@ -139,6 +137,7 @@ impl FsTree {
                 self.children[slot as usize] = ChildRef::File(u32::MAX);
                 for anc in &ancestors {
                     let d = &mut self.dirs[*anc as usize];
+                    d.changed = true;
                     d.size = d.size.saturating_sub(freed);
                     if is_dir {
                         // removed dir itself + any nested dirs + all nested files
@@ -170,21 +169,22 @@ impl FsTree {
 #[derive(Clone, Debug)]
 pub enum ResolvedNode<'a> {
     Dir(DirId, &'a FlatDir),
-    File(FileId, &'a FlatFile),
+    File(&'a FlatFile),
 }
 
 impl<'a> ResolvedNode<'a> {
     pub fn size(&self) -> u64 {
         match self {
             ResolvedNode::Dir(_, d) => d.size,
-            ResolvedNode::File(_, f) => f.size(),
+            ResolvedNode::File(f) => f.size(),
         }
     }
 
+    #[cfg(test)]
     pub fn name_id(&self) -> NameId {
         match self {
             ResolvedNode::Dir(_, d) => d.name,
-            ResolvedNode::File(_, f) => f.name,
+            ResolvedNode::File(f) => f.name,
         }
     }
 
@@ -240,21 +240,11 @@ impl NodePath {
                     if i != self.steps.len() - 1 {
                         return None;
                     }
-                    return Some(ResolvedNode::File(f, tree.files.get(f as usize)?));
+                    return Some(ResolvedNode::File(tree.files.get(f as usize)?));
                 }
             }
         }
-        Some(ResolvedNode::Dir(
-            dir_id,
-            tree.dirs.get(dir_id as usize)?,
-        ))
-    }
-
-    pub fn resolve_dir<'a>(&self, tree: &'a FsTree) -> Option<(DirId, &'a FlatDir)> {
-        match self.resolve(tree)? {
-            ResolvedNode::Dir(id, d) => Some((id, d)),
-            _ => None,
-        }
+        Some(ResolvedNode::Dir(dir_id, tree.dirs.get(dir_id as usize)?))
     }
 
     #[cfg(test)]
@@ -267,12 +257,16 @@ impl NodePath {
         let mut p = std::path::PathBuf::from(&tree.display_root);
         let mut dir_id = ROOT_DIR;
         for &step in &self.steps {
-            let Some(dir) = tree.dirs.get(dir_id as usize) else { break };
+            let Some(dir) = tree.dirs.get(dir_id as usize) else {
+                break;
+            };
             let slot = dir.children_start + step;
             if slot >= dir.children_end {
                 break;
             }
-            let Some(child) = tree.children.get(slot as usize) else { break };
+            let Some(child) = tree.children.get(slot as usize) else {
+                break;
+            };
             match *child {
                 ChildRef::Subdir(s) => {
                     let name = tree.name(tree.dirs[s as usize].name);
@@ -322,6 +316,7 @@ mod tests {
                 tiny_files_size: 0,
                 tiny_files_count: 0,
                 accessible: true,
+                changed: false,
             },
             FlatDir {
                 name: n_a,
@@ -333,6 +328,7 @@ mod tests {
                 tiny_files_size: 0,
                 tiny_files_count: 0,
                 accessible: true,
+                changed: false,
             },
             FlatDir {
                 name: n_b,
@@ -344,6 +340,7 @@ mod tests {
                 tiny_files_size: 0,
                 tiny_files_count: 0,
                 accessible: true,
+                changed: false,
             },
         ];
         let files = vec![
@@ -395,7 +392,7 @@ mod tests {
         let t = make_tree();
         let p = NodePath::from_raw_steps(vec![0, 0]);
         match p.resolve(&t) {
-            Some(ResolvedNode::File(_, f)) => assert_eq!(t.name(f.name), "file_x.txt"),
+            Some(ResolvedNode::File(f)) => assert_eq!(t.name(f.name), "file_x.txt"),
             other => panic!("expected file_x.txt, got {:?}", other),
         }
     }
@@ -446,7 +443,7 @@ mod tests {
         // dir_a AND its 2 files are gone from root totals
         assert_eq!(t.dirs[0].dir_count, 1); // only dir_b remains
         assert_eq!(t.dirs[0].file_count, 1); // only file_z.bin remains
-        // dir_a subtree is hollowed
+                                             // dir_a subtree is hollowed
         assert_eq!(t.dirs[1].size, 0);
         assert_eq!(t.dirs[1].file_count, 0);
     }

@@ -11,12 +11,13 @@ is clickable, zoomable, and removable.
 - **Sunburst diagram** up to 10 nested rings, progressively thinning by 5% per
   level. Auto-colored via path hashing, free disk space rendered as a separate
   segment at root level.
-- **Fast scanner** via parallel `FindFirstFileW` with `rayon`. Files smaller
-  than 4 KB are aggregated per-directory on scan to save memory.
-- **Flat arena storage** — interned names, `FsTree` with 16-byte file entries
-  and 32-byte dir entries. Typical working set ~80 MB for 2 M-entry disks.
-- **Search (Ctrl+F)** with DFS over the interned tree, ASCII-fast case-insensitive
-  substring matching.
+- **Whole NTFS drives** use a read-only MFT scanner when the volume is
+  accessible. Two reusable buffers overlap reads with parallel record decoding.
+- **Folders and other drives** use parallel `FindFirstFileExW` enumeration.
+  Both scanners build the same flat tree with interned names and 12-byte file
+  records. Files below 4 KiB contribute to totals but have no individual entry.
+- **Search (Ctrl+F)** runs in the background over the stored names, cancels
+  outdated queries and shows up to 500 results.
 - **Filters** by file category (video / audio / image / document / code /
   archive / executable / other) and minimum size. Non-matching files dim
   instead of disappearing.
@@ -48,32 +49,61 @@ Open the output in [dhat viewer](https://nnethercote.github.io/dh_view/dh_view.h
 Just double-click `spaci.exe`. No installation. No registry writes. Configuration
 is ephemeral (session-only for now; persistence is on the roadmap).
 
-### Admin rights
+### Scanning a drive
 
-For full access to protected system paths (`Program Files`, `Windows`, etc.),
-run as administrator. The scanner silently skips inaccessible entries otherwise.
+Use **MFT · Run as admin** to restart via Windows UAC, then select a drive.
+If you decline the prompt the existing window stays open. No elevation is
+requested automatically. Folders always use the normal scanner. If direct
+access fails, the drive scan switches to folder enumeration. The status bar
+shows the actual backend and elapsed time. Hover over the backend to see
+the fallback reason. Inaccessible directories contribute zero bytes.
+
+**Refresh** can reuse decoded MFT records for the current drive in memory.
+The tree and refresh cache share file names. The cache keeps a compact
+record for each ordinary link and rereads changed groups on demand.
+With an existing NTFS change journal, Spaci rereads the affected groups of
+records and rebuilds the tree. Without a journal, it can reuse the records
+while Windows reports no changes under the drive root. Hold **Shift** when
+clicking **Refresh** to force a full scan. Closing Spaci discards the cache.
+
+The optional **Verify MFT** checkbox runs both scans. It uses the directory
+result if the logical totals differ by more than 1%. This costs an additional
+full walk and temporarily holds two trees. Leave it off for speed measurements.
+
+Spaci counts the logical length of the unnamed data stream at each path,
+including each hard link. It skips reparse points, DOS aliases and NTFS
+metadata. Physical allocation can differ due to compression, sparse files,
+hard links and system data. Free space comes from Windows. Scans are live,
+so results can change while other programs write files.
+
+See [benchmarking and PGO](docs/performance.md) for the CLI, the image test
+and a repeatable way to compare memory use and scan times.
 
 ## Tests
 
 ```bash
-cargo test
+cargo test --locked --features bench
 ```
 
-39 unit + integration tests cover the flat tree, name arena, filters, search
-matcher, and a real temp-directory scan.
+The suite covers directory scans, NTFS records and fragmented layouts,
+malformed input, cancellation, search, deletion and headless UI frames.
 
 ## Project layout
 
 ```
 src/
 ├── main.rs            # entry point, mimalloc allocator, dhat gate
+├── bench.rs           # optional console timing driver
 ├── disks.rs           # Windows fixed-drive enumeration
 ├── i18n.rs            # RU/EN strings, size & count formatters
 ├── ops/file_ops.rs    # open-in-Explorer, move-to-trash
 ├── scan/
+│   ├── builder.rs     # shared flat storage and bottom-up totals
+│   ├── mft/           # volume access, run lists and FILE records
 │   ├── names.rs       # string interner (NameArena)
+│   ├── search.rs      # cancellable search
 │   ├── tree.rs        # FsTree / FlatDir / FlatFile / NodePath
-│   └── walker.rs      # FindFirstFileW + rayon + flatten
+│   └── walker.rs      # parallel directory enumeration
 ├── theme.rs           # palette and theme mode
 └── ui/
     ├── app.rs         # SpaciApp (toolbar, panels, state)
@@ -84,8 +114,6 @@ src/
 
 See [prd.md](prd.md) for the full spec. Major items still pending:
 
-- NTFS MFT reader (10–100× scan speedup on NTFS).
-- Admin privilege prompt with restart.
 - Settings persistence (theme, last scan, window size).
 - Code-signing for SmartScreen (see [docs/signing.md](docs/signing.md)).
 - Module split of `app.rs` into `toolbar`, `breadcrumbs`, `disks_panel`, etc.

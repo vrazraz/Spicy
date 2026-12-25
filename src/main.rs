@@ -1,4 +1,7 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "bench")),
+    windows_subsystem = "windows"
+)]
 
 #[cfg(not(feature = "dhat-profile"))]
 #[global_allocator]
@@ -8,6 +11,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
+#[cfg(feature = "bench")]
+mod bench;
 mod disks;
 mod i18n;
 mod ops;
@@ -20,6 +25,15 @@ use eframe::NativeOptions;
 fn main() -> eframe::Result<()> {
     #[cfg(feature = "dhat-profile")]
     let _profiler = dhat::Profiler::new_heap();
+
+    #[cfg(feature = "bench")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bench")) {
+        if let Err(error) = bench::run() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     let options = NativeOptions {
         viewport: egui::ViewportBuilder::default()

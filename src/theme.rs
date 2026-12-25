@@ -14,7 +14,6 @@ pub struct Palette {
     pub text_muted: Color32,
     pub accent: Color32,
     pub divider: Color32,
-    pub is_dark: bool,
 }
 
 impl Palette {
@@ -26,7 +25,6 @@ impl Palette {
             text_muted: Color32::from_rgb(0x6B, 0x6B, 0x6B),
             accent: Color32::from_rgb(0x2F, 0x6F, 0xED),
             divider: Color32::from_rgb(0xEA, 0xEA, 0xEA),
-            is_dark: false,
         }
     }
     pub fn dark() -> Self {
@@ -37,7 +35,6 @@ impl Palette {
             text_muted: Color32::from_rgb(0x9A, 0x9A, 0x9A),
             accent: Color32::from_rgb(0x5B, 0x8D, 0xEF),
             divider: Color32::from_rgb(0x2A, 0x2A, 0x2A),
-            is_dark: true,
         }
     }
 }
@@ -46,13 +43,18 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     let dark = match mode {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
-        ThemeMode::System => ctx
-            .style()
-            .visuals
-            .dark_mode,
+        ThemeMode::System => ctx.style().visuals.dark_mode,
     };
-    let pal = if dark { Palette::dark() } else { Palette::light() };
-    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    let pal = if dark {
+        Palette::dark()
+    } else {
+        Palette::light()
+    };
+    let mut v = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
     v.panel_fill = pal.bg;
     v.window_fill = pal.surface;
     v.extreme_bg_color = pal.surface;
@@ -63,12 +65,12 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     v.widgets.inactive.weak_bg_fill = pal.surface;
     v.widgets.hovered.bg_fill = blend(pal.surface, pal.accent, 0.08);
     v.widgets.active.bg_fill = blend(pal.surface, pal.accent, 0.16);
-    v.widgets.inactive.rounding = egui::Rounding::same(6.0);
-    v.widgets.hovered.rounding = egui::Rounding::same(6.0);
-    v.widgets.active.rounding = egui::Rounding::same(6.0);
-    v.widgets.noninteractive.rounding = egui::Rounding::same(6.0);
-    v.window_rounding = egui::Rounding::same(8.0);
-    v.menu_rounding = egui::Rounding::same(6.0);
+    v.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+    v.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+    v.widgets.active.corner_radius = egui::CornerRadius::same(6);
+    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
+    v.window_corner_radius = egui::CornerRadius::same(8);
+    v.menu_corner_radius = egui::CornerRadius::same(6);
     ctx.set_visuals(v);
     pal
 }

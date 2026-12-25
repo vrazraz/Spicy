@@ -40,7 +40,7 @@ pub fn t(key: &str) -> &'static str {
 fn ru(key: &str) -> &'static str {
     match key {
         "app.title" => "Spaci",
-        "btn.refresh" => "Обновить",
+        "btn.refresh" => "Обновить\nУдерживайте Shift для полного сканирования.",
         "btn.back" => "Назад",
         "btn.close" => "Закрыть",
         "btn.search" => "Поиск (Ctrl+F)",
@@ -62,6 +62,11 @@ fn ru(key: &str) -> &'static str {
         "btn.pick_folder" => "Выбрать папку…",
         "btn.cancel" => "Отмена",
         "btn.restart_admin" => "Перезапустить от имени администратора",
+        "btn.mft" => "MFT · Запуск от админа",
+        "label.walk" => "Обход папок",
+        "label.unchanged" => "Без изменений",
+        "btn.verify" => "Проверять MFT",
+        "label.verify" => "Повторно обойти папки. При расхождении размеров больше 1% использовать результат обхода.",
         "label.disks" => "Диски",
         "label.total" => "Всего",
         "label.files" => "Файлов",
@@ -88,7 +93,7 @@ fn ru(key: &str) -> &'static str {
 fn en(key: &str) -> &'static str {
     match key {
         "app.title" => "Spaci",
-        "btn.refresh" => "Refresh",
+        "btn.refresh" => "Refresh\nHold Shift for a full scan.",
         "btn.back" => "Back",
         "btn.close" => "Close",
         "btn.search" => "Search (Ctrl+F)",
@@ -110,6 +115,13 @@ fn en(key: &str) -> &'static str {
         "btn.pick_folder" => "Pick folder…",
         "btn.cancel" => "Cancel",
         "btn.restart_admin" => "Restart as administrator",
+        "btn.mft" => "MFT · Run as admin",
+        "label.walk" => "Folder scan",
+        "label.unchanged" => "No changes detected",
+        "btn.verify" => "Verify MFT",
+        "label.verify" => {
+            "Also scan folders. Use the folder scan if total sizes differ by more than 1%."
+        }
         "label.disks" => "Disks",
         "label.total" => "Total",
         "label.files" => "Files",
@@ -195,7 +207,7 @@ pub fn format_count(n: u64) -> String {
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, b) in bytes.iter().enumerate() {
         let rem = bytes.len() - i;
-        if i > 0 && rem % 3 == 0 {
+        if i > 0 && rem.is_multiple_of(3) {
             out.push(' ');
         }
         out.push(*b as char);

@@ -29,7 +29,9 @@ pub enum FilterCategory {
 impl FilterCategory {
     pub fn from_ext(ext: &str) -> Self {
         match ext {
-            "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" => Self::Video,
+            "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" => {
+                Self::Video
+            }
             "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" => Self::Audio,
             "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "svg" | "tiff" | "tif" | "heic"
             | "heif" | "ico" | "raw" | "cr2" | "nef" => Self::Image,
@@ -39,7 +41,9 @@ impl FilterCategory {
             | "java" | "cs" | "rb" | "swift" | "kt" | "php" | "html" | "htm" | "css" | "scss"
             | "json" | "xml" | "yml" | "yaml" | "toml" | "sh" | "ps1" => Self::Code,
             "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "lz4" => Self::Archive,
-            "exe" | "dll" | "msi" | "bat" | "cmd" | "appimage" | "dmg" | "pkg" | "deb" | "rpm" => Self::Executable,
+            "exe" | "dll" | "msi" | "bat" | "cmd" | "appimage" | "dmg" | "pkg" | "deb" | "rpm" => {
+                Self::Executable
+            }
             _ => Self::Other,
         }
     }
@@ -112,7 +116,6 @@ pub struct SunburstData {
 #[derive(Clone, Debug)]
 pub struct HoverInfo {
     pub path: NodePath,
-    pub level: usize,
     pub kind: SegmentKind,
 }
 
@@ -152,8 +155,7 @@ pub fn build_sunburst(
             view_dir,
             NodePath::root(),
             1,
-            0.0,
-            children_end,
+            0.0..children_end,
             filter,
             &mut segs,
         );
@@ -179,7 +181,7 @@ pub fn build_sunburst(
 
 #[derive(Clone)]
 pub struct BakedSunburst {
-    pub mesh: Mesh,
+    pub mesh: std::sync::Arc<Mesh>,
     pub rect_size: Vec2,
     pub center: Pos2,
     pub max_radius: f32,
@@ -191,8 +193,8 @@ pub struct BakedSunburst {
 #[derive(Clone)]
 pub struct LevelRadii {
     pub r0: f32,
-    pub r1: f32,       // r0 + fill width (minus gap)
-    pub r_next: f32,   // start of next level; used for hit-testing
+    pub r1: f32,     // r0 + fill width (minus gap)
+    pub r_next: f32, // start of next level; used for hit-testing
 }
 
 fn compute_layout(rect: Rect) -> (Pos2, f32, f32, Vec<LevelRadii>) {
@@ -243,7 +245,7 @@ pub fn bake(data: &SunburstData, rect: Rect) -> BakedSunburst {
         append_annular_strip(&mut mesh, center, r0, r1, seg.start, seg.end, seg.color);
     }
     BakedSunburst {
-        mesh,
+        mesh: std::sync::Arc::new(mesh),
         rect_size: rect.size(),
         center,
         max_radius,
@@ -265,7 +267,7 @@ pub fn show(
     let painter = ui.painter_at(rect);
 
     let needs_bake = match baked.as_ref() {
-        Some(b) => (b.rect_size - rect.size()).length_sq() > 0.25,
+        Some(b) => (b.rect_size - rect.size()).length_sq() > 0.25 || b.center != rect.center(),
         None => true,
     };
     if needs_bake {
@@ -290,9 +292,10 @@ pub fn show(
             let level = levels.iter().position(|lr| r < lr.r_next).map(|i| i + 1);
             if let Some(level) = level {
                 let theta = normalize(v.y.atan2(v.x));
-                hovered_idx = data.segments.iter().position(|s| {
-                    s.level == level && angle_between(theta, s.start, s.end)
-                });
+                hovered_idx = data
+                    .segments
+                    .iter()
+                    .position(|s| s.level == level && angle_between(theta, s.start, s.end));
             }
         }
     }
@@ -373,7 +376,6 @@ pub fn show(
         let s = &data.segments[i];
         HoverInfo {
             path: s.path.clone(),
-            level: s.level,
             kind: s.kind.clone(),
         }
     });
@@ -406,11 +408,11 @@ fn build_segments(
     dir_id: DirId,
     path: NodePath,
     level: usize,
-    start: f32,
-    end: f32,
+    interval: std::ops::Range<f32>,
     filter: &FilterState,
     out: &mut Vec<SegmentMeta>,
 ) {
+    let std::ops::Range { start, end } = interval;
     if level > MAX_RINGS {
         return;
     }
@@ -419,12 +421,7 @@ fn build_segments(
         return;
     }
     let children = tree.children_of(dir);
-    let children_total: u64 = children.iter().map(|c| tree.child_size(c)).sum();
-    // Include any sub-threshold files that were aggregated during scan.
-    let total: u64 = children_total.saturating_add(dir.tiny_files_size);
-    if total == 0 {
-        return;
-    }
+    let total = dir.size;
     let arc = end - start;
     if arc <= 0.0 {
         return;
@@ -433,7 +430,7 @@ fn build_segments(
     let min_arc = TAU * MIN_VISIBLE_FRACTION;
     let mut big_prefix: u64 = 0;
     // Seed the aggregate with tiny files merged at scan time.
-    let mut small_total: u64 = dir.tiny_files_size;
+    let mut small_total = dir.tiny_files_size;
     let mut small_count: usize = dir.tiny_files_count as usize;
 
     for (i, child) in children.iter().enumerate() {
@@ -441,9 +438,19 @@ fn build_segments(
         let share = child_size as f64 / total as f64;
         let child_sweep = arc * share as f32;
         if child_sweep < min_arc {
-            small_total = small_total.saturating_add(child_size);
-            small_count += 1;
-            continue;
+            if dir.changed {
+                // Removing a subtree may shrink an earlier segment below the
+                // cutoff without changing the indices of its larger siblings.
+                if !matches!(child, ChildRef::File(u32::MAX)) {
+                    small_total = small_total.saturating_add(child_size);
+                    small_count += 1;
+                }
+                continue;
+            }
+            // Children are sorted. The remainder cannot yield a visible segment.
+            small_total = total.saturating_sub(big_prefix);
+            small_count += children.len() - i;
+            break;
         }
 
         let share_before = big_prefix as f64 / total as f64;
@@ -477,7 +484,13 @@ fn build_segments(
 
         if let ChildRef::Subdir(sub_id) = *child {
             build_segments(
-                tree, sub_id, child_path, level + 1, seg_start, seg_end, filter, out,
+                tree,
+                sub_id,
+                child_path,
+                level + 1,
+                seg_start..seg_end,
+                filter,
+                out,
             );
         }
     }
@@ -592,6 +605,19 @@ fn normalize(a: f32) -> f32 {
     v
 }
 
+fn angle_between(theta: f32, start: f32, end: f32) -> bool {
+    if (end - start) >= TAU - 1e-4 {
+        return true;
+    }
+    let start_n = normalize(start);
+    let end_n = normalize(end);
+    if start_n <= end_n {
+        theta >= start_n && theta <= end_n
+    } else {
+        theta >= start_n || theta <= end_n
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,18 +715,5 @@ mod tests {
         let p1 = NodePath { steps: vec![1] };
         let p2 = NodePath { steps: vec![2] };
         assert_ne!(color_for(&p1), color_for(&p2));
-    }
-}
-
-fn angle_between(theta: f32, start: f32, end: f32) -> bool {
-    if (end - start) >= TAU - 1e-4 {
-        return true;
-    }
-    let start_n = normalize(start);
-    let end_n = normalize(end);
-    if start_n <= end_n {
-        theta >= start_n && theta <= end_n
-    } else {
-        theta >= start_n || theta <= end_n
     }
 }

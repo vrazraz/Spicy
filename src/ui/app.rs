@@ -1,14 +1,18 @@
 use crate::disks::{list_fixed_disks, Disk};
 use crate::i18n::{self, format_count, format_size, t, Lang};
 use crate::ops::file_ops;
+#[cfg(test)]
+use crate::scan::search::name_matches;
 use crate::scan::{
-    spawn_scan, ChildRef, DirId, FsTree, NodePath, ResolvedNode, ScanEvent, ROOT_DIR,
+    search::{self, Hit as SearchHit, LIMIT as SEARCH_MAX_RESULTS},
+    spawn_scan, Backend, ChildRef, DirId, FsTree, NodePath, ResolvedNode, ScanEvent, Session,
+    ROOT_DIR,
 };
 use crate::theme::{self, blend, Palette, ThemeMode};
 use crate::ui::sunburst::{
     self, BakedSunburst, FilterCategory, FilterState, HoverInfo, SegmentKind, SunburstData,
 };
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::Receiver;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,15 +27,16 @@ struct ContextTarget {
     is_dir: bool,
 }
 
-#[derive(Clone)]
-struct SearchHit {
-    path: NodePath,
-    name: String,
-    size: u64,
-    is_dir: bool,
+struct SearchTask {
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<Vec<SearchHit>>,
 }
 
-const SEARCH_MAX_RESULTS: usize = 500;
+impl Drop for SearchTask {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 enum HoverKind {
@@ -65,10 +70,16 @@ pub struct SpaciApp {
     // Active scan plumbing
     rx: Option<Receiver<ScanEvent>>,
     cancel: Option<Arc<AtomicBool>>,
-    tx_hold: Option<Sender<ScanEvent>>,
+    session: Session,
+    scan_info: Option<(Backend, Duration, Option<String>)>,
+    scan_error: Option<String>,
+    ctx: egui::Context,
+    elevated: bool,
+    verify_mft: bool,
+    search_task: Option<SearchTask>,
 
     // Scan results
-    scan_root_prefix: String, // e.g. "C:\"
+    scan_root_prefix: String,      // e.g. "C:\"
     scan_total_bytes: Option<u64>, // disk total when scanning a disk root
     tree: Option<Arc<FsTree>>,
     current: NodePath, // navigation within the tree
@@ -133,7 +144,13 @@ impl SpaciApp {
             theme_mode: ThemeMode::System,
             rx: None,
             cancel: None,
-            tx_hold: None,
+            session: Session::default(),
+            scan_info: None,
+            scan_error: None,
+            ctx: cc.egui_ctx.clone(),
+            elevated: file_ops::elevated(),
+            verify_mft: false,
+            search_task: None,
             scan_root_prefix: String::new(),
             scan_total_bytes: None,
             tree: None,
@@ -178,8 +195,10 @@ impl SpaciApp {
         }
         let at_root = self.current.steps.is_empty();
         let free_bytes = if at_root {
-            self.scan_total_bytes
-                .and_then(|total| total.checked_sub(total_used))
+            self.disks
+                .iter()
+                .find(|d| d.root.eq_ignore_ascii_case(&self.scan_root_prefix))
+                .map(|d| d.free_bytes)
                 .filter(|&v| v > 0)
         } else {
             None
@@ -206,8 +225,19 @@ impl SpaciApp {
 
     fn start_scan(&mut self, path: PathBuf) {
         self.cancel_scan();
+        self.search_task = None;
+        self.search_open = false;
+        self.search_dirty = false;
+        self.search_query.clear();
+        self.search_results.clear();
+        self.scan_info = None;
+        self.scan_error = None;
+        self.context_target = None;
         let (tx, rx) = crossbeam_channel::unbounded::<ScanEvent>();
         let cancel = Arc::new(AtomicBool::new(false));
+        if self.verify_mft || path.to_str() != Some(self.scan_root_prefix.as_str()) {
+            self.session = Session::default();
+        }
         self.scan_root_prefix = path.display().to_string();
         // If path is a disk root like "C:\", look up the disk's total size.
         self.scan_total_bytes = {
@@ -229,10 +259,21 @@ impl SpaciApp {
         self.progress_files = 0;
         self.progress_bytes = 0;
         self.progress_current.clear();
-        spawn_scan(path, tx.clone(), cancel.clone());
+        let mode = if self.verify_mft {
+            crate::scan::Mode::Verify
+        } else {
+            crate::scan::Mode::Auto
+        };
+        spawn_scan(
+            path,
+            tx,
+            cancel.clone(),
+            self.ctx.clone(),
+            mode,
+            std::mem::take(&mut self.session),
+        );
         self.rx = Some(rx);
         self.cancel = Some(cancel);
-        self.tx_hold = Some(tx);
         self.state = State::Scanning;
     }
 
@@ -242,41 +283,42 @@ impl SpaciApp {
         }
     }
 
-    fn pump_scan_events(&mut self, ctx: &egui::Context) {
+    fn pump_scan_events(&mut self) {
         let Some(rx) = self.rx.clone() else { return };
         while let Ok(ev) = rx.try_recv() {
             match ev {
-                ScanEvent::Progress { files, bytes, current } => {
+                ScanEvent::Progress {
+                    files,
+                    bytes,
+                    current,
+                } => {
                     self.progress_files = files;
                     self.progress_bytes = bytes;
                     self.progress_current = current;
                 }
-                ScanEvent::Done(node) => {
+                ScanEvent::Done(node, backend, duration, reason, session) => {
+                    self.session = session;
+                    self.scan_info = Some((backend, duration, reason));
+                    self.disks = list_fixed_disks();
                     self.tree = Some(node);
                     self.current = NodePath::root();
                     self.history.clear();
                     self.state = State::Viewing;
                     self.rx = None;
                     self.cancel = None;
-                    self.tx_hold = None;
                 }
                 ScanEvent::Cancelled => {
                     self.state = State::Idle;
                     self.rx = None;
                     self.cancel = None;
-                    self.tx_hold = None;
                 }
-                ScanEvent::Error(_e) => {
+                ScanEvent::Error(e) => {
+                    self.scan_error = Some(e);
                     self.state = State::Idle;
                     self.rx = None;
                     self.cancel = None;
-                    self.tx_hold = None;
                 }
             }
-        }
-        if matches!(self.state, State::Scanning) {
-            // Keep repainting so progress updates show up
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -320,25 +362,54 @@ impl SpaciApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
 
-    fn run_search(&mut self) {
-        self.search_results.clear();
-        let q = self.search_query.trim().to_lowercase();
-        if q.is_empty() {
+    fn update_search(&mut self) {
+        if !self.search_open {
+            self.search_task = None;
+            self.search_results.clear();
             return;
         }
-        let Some(tree) = self.tree.clone() else { return };
-        // DFS from root, stopping when we hit the result cap.
-        let mut out = Vec::new();
-        search_dfs(&tree, ROOT_DIR, NodePath::root(), &q, &mut out);
-        self.search_results = out;
+        if self.search_dirty {
+            self.search_dirty = false;
+            self.search_task = None;
+            self.search_results.clear();
+            if self.search_query.trim().is_empty() {
+                return;
+            }
+            let Some(tree) = self.tree.clone() else {
+                return;
+            };
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.search_task = Some(SearchTask {
+                cancel: cancel.clone(),
+                rx,
+            });
+            let query = self.search_query.clone();
+            let ctx = self.ctx.clone();
+            rayon::spawn(move || {
+                let hits = search::find(&tree, &query, &cancel);
+                drop(tree);
+                if tx.send(hits).is_ok() {
+                    ctx.request_repaint()
+                }
+            });
+        }
+        if let Some(task) = &self.search_task {
+            if let Ok(hits) = task.rx.try_recv() {
+                self.search_results = hits;
+                self.search_task = None;
+            }
+        }
     }
 
     fn navigate_to_hit(&mut self, path: NodePath) {
-        let Some(tree) = self.tree.clone() else { return };
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
         // If the hit resolves to a dir, dive into it. If to a file, dive into its parent dir.
         let target_path = match path.resolve(&tree) {
             Some(ResolvedNode::Dir(_, _)) => path,
-            Some(ResolvedNode::File(_, _)) => path.pop().unwrap_or_else(NodePath::root),
+            Some(ResolvedNode::File(_)) => path.pop().unwrap_or_else(NodePath::root),
             None => return,
         };
         if target_path.steps == self.current.steps {
@@ -350,8 +421,21 @@ impl SpaciApp {
     }
 
     fn apply_incremental_delete(&mut self) {
-        let Some(target) = self.context_target.clone() else { return };
-        let Some(tree_arc) = self.tree.as_mut() else { return };
+        // Drop the previous snapshot before mutating the displayed tree.
+        self.session = Session::default();
+        let Some(target) = self.context_target.clone() else {
+            return;
+        };
+        let Some(tree_arc) = self.tree.as_mut() else {
+            return;
+        };
+        if let Some(task) = self.search_task.take() {
+            task.cancel.store(true, Ordering::Relaxed);
+            // Avoid cloning the entire tree when a search still owns an Arc.
+            let _ = task.rx.recv();
+        }
+        self.search_dirty = self.search_open;
+        self.search_results.clear();
         let tree_mut = Arc::make_mut(tree_arc);
         if tree_mut.remove(&target.absolute_path).is_none() {
             return;
@@ -375,7 +459,9 @@ impl SpaciApp {
             return;
         }
         for df in &dropped {
-            let Some(path) = df.path.clone() else { continue };
+            let Some(path) = df.path.clone() else {
+                continue;
+            };
             let target = if path.is_dir() {
                 Some(path)
             } else if path.is_file() {
@@ -394,7 +480,7 @@ impl SpaciApp {
 impl eframe::App for SpaciApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let palette = theme::apply(ctx, self.theme_mode);
-        self.pump_scan_events(ctx);
+        self.pump_scan_events();
         self.update_window_title(ctx);
         self.handle_dropped_files(ctx);
 
@@ -427,7 +513,11 @@ impl eframe::App for SpaciApp {
 
         // Top toolbar
         egui::TopBottomPanel::top("toolbar")
-            .frame(egui::Frame::none().fill(palette.bg).inner_margin(egui::Margin::symmetric(12.0, 8.0)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette.bg)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -446,8 +536,7 @@ impl eframe::App for SpaciApp {
                         .add_enabled(
                             can_back,
                             egui::Button::new(
-                                egui::RichText::new(egui_phosphor::regular::ARROW_LEFT)
-                                    .size(18.0),
+                                egui::RichText::new(egui_phosphor::regular::ARROW_LEFT).size(18.0),
                             ),
                         )
                         .on_hover_text(t("btn.back"));
@@ -463,6 +552,9 @@ impl eframe::App for SpaciApp {
                             )
                             .on_hover_text(t("btn.refresh"));
                         if refresh_resp.clicked() {
+                            if ctx.input(|i| i.modifiers.shift) {
+                                self.session = Session::default();
+                            }
                             let root = PathBuf::from(&self.scan_root_prefix);
                             self.start_scan(root);
                         }
@@ -530,9 +622,9 @@ impl eframe::App for SpaciApp {
         if matches!(self.state, State::Viewing) && self.search_open {
             egui::TopBottomPanel::top("search_bar")
                 .frame(
-                    egui::Frame::none()
+                    egui::Frame::NONE
                         .fill(palette.surface)
-                        .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
+                        .inner_margin(egui::Margin::symmetric(14, 8)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -567,11 +659,7 @@ impl eframe::App for SpaciApp {
                 });
         }
 
-        // Run search if dirty (debounced by egui's event-driven repaint).
-        if self.search_dirty {
-            self.run_search();
-            self.search_dirty = false;
-        }
+        self.update_search();
 
         // Search results row — visible when we have hits.
         if matches!(self.state, State::Viewing)
@@ -579,15 +667,15 @@ impl eframe::App for SpaciApp {
             && !self.search_results.is_empty()
         {
             let max_h = (ctx.screen_rect().height() * 0.35).clamp(120.0, 340.0);
-            let results = self.search_results.clone();
+            let results = &self.search_results;
             let mut goto: Option<NodePath> = None;
             egui::TopBottomPanel::bottom("search_results")
                 .min_height(60.0)
                 .max_height(max_h)
                 .frame(
-                    egui::Frame::none()
+                    egui::Frame::NONE
                         .fill(palette.surface)
-                        .inner_margin(egui::Margin::same(10.0)),
+                        .inner_margin(egui::Margin::same(10)),
                 )
                 .show(ctx, |ui| {
                     ui.label(
@@ -605,29 +693,35 @@ impl eframe::App for SpaciApp {
                         .size(12.0),
                     );
                     ui.add_space(4.0);
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for hit in &results {
-                            let icon = if hit.is_dir {
-                                egui_phosphor::regular::FOLDER
-                            } else {
-                                egui_phosphor::regular::FILE
-                            };
-                            let text = format!(
-                                "{}  {}   —   {}",
-                                icon,
-                                hit.name,
-                                format_size(hit.size)
-                            );
-                            let resp = ui.add(
-                                egui::Label::new(egui::RichText::new(text).color(palette.text))
-                                    .sense(egui::Sense::click())
-                                    .truncate(),
-                            );
-                            if resp.clicked() {
-                                goto = Some(hit.path.clone());
+                    let row_height = ui.text_style_height(&egui::TextStyle::Body);
+                    egui::ScrollArea::vertical().show_rows(
+                        ui,
+                        row_height,
+                        results.len(),
+                        |ui, range| {
+                            for hit in &results[range] {
+                                let icon = if hit.is_dir {
+                                    egui_phosphor::regular::FOLDER
+                                } else {
+                                    egui_phosphor::regular::FILE
+                                };
+                                let text = format!(
+                                    "{}  {}   —   {}",
+                                    icon,
+                                    hit.name,
+                                    format_size(hit.size)
+                                );
+                                let resp = ui.add(
+                                    egui::Label::new(egui::RichText::new(text).color(palette.text))
+                                        .sense(egui::Sense::click())
+                                        .truncate(),
+                                );
+                                if resp.clicked() {
+                                    goto = Some(hit.path.clone());
+                                }
                             }
-                        }
-                    });
+                        },
+                    );
                 });
             if let Some(path) = goto {
                 self.navigate_to_hit(path);
@@ -638,9 +732,9 @@ impl eframe::App for SpaciApp {
         if matches!(self.state, State::Viewing) && self.filters_open {
             egui::TopBottomPanel::top("filters")
                 .frame(
-                    egui::Frame::none()
+                    egui::Frame::NONE
                         .fill(palette.surface)
-                        .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
+                        .inner_margin(egui::Margin::symmetric(14, 10)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -703,9 +797,9 @@ impl eframe::App for SpaciApp {
         if matches!(self.state, State::Viewing) {
             egui::TopBottomPanel::top("breadcrumbs")
                 .frame(
-                    egui::Frame::none()
+                    egui::Frame::NONE
                         .fill(palette.bg)
-                        .inner_margin(egui::Margin::symmetric(14.0, 6.0)),
+                        .inner_margin(egui::Margin::symmetric(14, 6)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -741,9 +835,7 @@ impl eframe::App for SpaciApp {
                                         (tree.name(tree.files[f as usize].name), None)
                                     }
                                 };
-                                ui.label(
-                                    egui::RichText::new(" › ").color(palette.text_muted),
-                                );
+                                ui.label(egui::RichText::new(" › ").color(palette.text_muted));
                                 let is_last = depth == steps.len() - 1;
                                 let rich = egui::RichText::new(name).color(if is_last {
                                     palette.text
@@ -782,9 +874,9 @@ impl eframe::App for SpaciApp {
             .resizable(false)
             .default_width(180.0)
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(palette.surface)
-                    .inner_margin(egui::Margin::same(12.0)),
+                    .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| {
                 ui.label(
@@ -793,6 +885,25 @@ impl eframe::App for SpaciApp {
                         .size(12.0),
                 );
                 ui.add_space(6.0);
+                #[cfg(windows)]
+                if !self.elevated && !matches!(self.state, State::Scanning) {
+                    if ui
+                        .small_button(t("btn.mft"))
+                        .on_hover_text(t("btn.restart_admin"))
+                        .clicked()
+                    {
+                        match file_ops::restart_admin() {
+                            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => self.scan_error = Some(e),
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+                if self.elevated && !matches!(self.state, State::Scanning) {
+                    ui.checkbox(&mut self.verify_mft, t("btn.verify"))
+                        .on_hover_text(t("label.verify"));
+                    ui.add_space(6.0);
+                }
                 let disks = self.disks.clone();
                 for d in &disks {
                     let is_selected = !self.scan_root_prefix.is_empty()
@@ -846,16 +957,17 @@ impl eframe::App for SpaciApp {
         // Bottom status bar
         egui::TopBottomPanel::bottom("status")
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(palette.bg)
-                    .inner_margin(egui::Margin::symmetric(12.0, 6.0)),
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
             )
             .show(ctx, |ui| {
+                if let Some(e) = &self.scan_error {
+                    ui.colored_label(egui::Color32::from_rgb(218, 80, 70), e);
+                }
                 ui.horizontal(|ui| match self.state {
                     State::Idle => {
-                        ui.label(
-                            egui::RichText::new(t("label.no_scan")).color(palette.text_muted),
-                        );
+                        ui.label(egui::RichText::new(t("label.no_scan")).color(palette.text_muted));
                     }
                     State::Scanning => {
                         ui.label(
@@ -886,6 +998,24 @@ impl eframe::App for SpaciApp {
                         });
                     }
                     State::Viewing => {
+                        if let Some((backend, elapsed, reason)) = &self.scan_info {
+                            let name = match backend {
+                                Backend::Walk => t("label.walk"),
+                                Backend::Mft => "NTFS MFT",
+                                Backend::Usn => "MFT + USN",
+                                Backend::Unchanged => t("label.unchanged"),
+                            };
+                            let response = ui.label(
+                                egui::RichText::new(format!(
+                                    "{name} · {:.3} s",
+                                    elapsed.as_secs_f64()
+                                ))
+                                .color(palette.accent),
+                            );
+                            if let Some(reason) = reason {
+                                response.on_hover_text(format!("MFT · {reason}"));
+                            }
+                        }
                         if let Some(ResolvedNode::Dir(_, d)) = self.current_resolved() {
                             ui.label(
                                 egui::RichText::new(format!(
@@ -904,7 +1034,11 @@ impl eframe::App for SpaciApp {
 
         // Central area
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(palette.bg).inner_margin(egui::Margin::same(4.0)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette.bg)
+                    .inner_margin(egui::Margin::same(4)),
+            )
             .show(ctx, |ui| {
                 match self.state {
                     State::Idle => {
@@ -921,7 +1055,7 @@ impl eframe::App for SpaciApp {
                     }
                     State::Viewing => {
                         self.ensure_sunburst_cache();
-                        let Some(data) = self.sunburst_cache.clone() else {
+                        let Some(data) = self.sunburst_cache.as_ref() else {
                             centered_hint(ui, &palette, t("label.no_scan"));
                             return;
                         };
@@ -948,7 +1082,7 @@ impl eframe::App for SpaciApp {
                         }
                         let resp = sunburst::show(
                             ui,
-                            &data,
+                            data,
                             &mut self.sunburst_baked,
                             &palette,
                             self.scan_total_bytes,
@@ -1095,17 +1229,15 @@ fn truncate_middle(s: &str, max: usize) -> String {
 fn centered_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.4);
-        ui.label(egui::RichText::new(text).color(palette.text_muted).size(14.0));
+        ui.label(
+            egui::RichText::new(text)
+                .color(palette.text_muted)
+                .size(14.0),
+        );
     });
 }
 
-fn draw_scanning(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    files: u64,
-    bytes: u64,
-    current: &str,
-) {
+fn draw_scanning(ui: &mut egui::Ui, palette: &Palette, files: u64, bytes: u64, current: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.35);
         ui.label(
@@ -1150,16 +1282,12 @@ fn show_tooltip_for(
             ui.set_max_width(420.0);
             match &hover.kind {
                 SegmentKind::FreeSpace { size } => {
-                    ui.label(
-                        egui::RichText::new(t("label.free_space")).color(palette.text),
-                    );
+                    ui.label(egui::RichText::new(t("label.free_space")).color(palette.text));
                     ui.separator();
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{}: {}",
-                            t("label.size"),
-                            format_size(*size),
-                        ))
+                        egui::RichText::new(
+                            format!("{}: {}", t("label.size"), format_size(*size),),
+                        )
                         .color(palette.text),
                     );
                 }
@@ -1173,11 +1301,9 @@ fn show_tooltip_for(
                     );
                     ui.separator();
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{}: {}",
-                            t("label.size"),
-                            format_size(*size),
-                        ))
+                        egui::RichText::new(
+                            format!("{}: {}", t("label.size"), format_size(*size),),
+                        )
                         .color(palette.text),
                     );
                     ui.label(
@@ -1230,89 +1356,6 @@ fn show_tooltip_for(
     );
 }
 
-fn search_dfs(
-    tree: &FsTree,
-    dir_id: DirId,
-    path: NodePath,
-    q_lower: &str,
-    out: &mut Vec<SearchHit>,
-) {
-    if out.len() >= SEARCH_MAX_RESULTS {
-        return;
-    }
-    let dir = &tree.dirs[dir_id as usize];
-    let children = tree.children_of(dir);
-    for (rel_idx, child) in children.iter().enumerate() {
-        if out.len() >= SEARCH_MAX_RESULTS {
-            return;
-        }
-        let child_path = path.push(rel_idx as u32);
-        match *child {
-            ChildRef::Subdir(s) => {
-                let sub = &tree.dirs[s as usize];
-                let name = tree.name(sub.name);
-                if name_matches(name, q_lower) {
-                    out.push(SearchHit {
-                        path: child_path.clone(),
-                        name: name.to_string(),
-                        size: sub.size,
-                        is_dir: true,
-                    });
-                }
-                search_dfs(tree, s, child_path, q_lower, out);
-            }
-            ChildRef::File(f) => {
-                if f == u32::MAX {
-                    continue;
-                }
-                let Some(file) = tree.files.get(f as usize) else { continue };
-                let name = tree.name(file.name);
-                if name_matches(name, q_lower) {
-                    out.push(SearchHit {
-                        path: child_path,
-                        name: name.to_string(),
-                        size: file.size(),
-                        is_dir: false,
-                    });
-                }
-            }
-        }
-    }
-}
-
-/// ASCII-fast-path case-insensitive substring match. Falls back to
-/// to_lowercase for non-ASCII names.
-fn name_matches(name: &str, q_lower: &str) -> bool {
-    if name.is_ascii() && q_lower.is_ascii() {
-        let nb = name.as_bytes();
-        let qb = q_lower.as_bytes();
-        if qb.len() > nb.len() {
-            return false;
-        }
-        for i in 0..=(nb.len() - qb.len()) {
-            let mut matched = true;
-            for j in 0..qb.len() {
-                let c = nb[i + j];
-                let c_lower = if c.is_ascii_uppercase() {
-                    c + 32
-                } else {
-                    c
-                };
-                if c_lower != qb[j] {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
-                return true;
-            }
-        }
-        false
-    } else {
-        name.to_lowercase().contains(q_lower)
-    }
-}
-
 fn combine_paths(base: &NodePath, rel: &NodePath) -> NodePath {
     NodePath {
         steps: base
@@ -1327,6 +1370,57 @@ fn combine_paths(base: &NodePath, rel: &NodePath) -> NodePath {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_search_and_reuse_mesh_in_headless_frames() {
+        use eframe::App;
+        let ctx = egui::Context::default();
+        let mut app = SpaciApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let mut frame = eframe::Frame::_new_kittest();
+        let render = |app: &mut SpaciApp, frame: &mut eframe::Frame| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 760.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| app.update(ctx, frame));
+            assert!(!ctx
+                .tessellate(output.shapes, output.pixels_per_point)
+                .is_empty());
+        };
+        app.start_scan(std::env::current_dir().unwrap().join("src"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(app.state, State::Scanning) {
+            assert!(Instant::now() < deadline);
+            render(&mut app, &mut frame);
+            std::thread::yield_now();
+        }
+        assert!(matches!(app.scan_info, Some((Backend::Walk, _, None))));
+        render(&mut app, &mut frame);
+        let mesh = app.sunburst_baked.as_ref().unwrap().mesh.clone();
+        render(&mut app, &mut frame);
+        assert!(Arc::ptr_eq(
+            &mesh,
+            &app.sunburst_baked.as_ref().unwrap().mesh
+        ));
+        app.search_open = true;
+        app.search_query = "nothing-to-find".into();
+        app.search_dirty = true;
+        app.update_search();
+        app.search_query = "WALKER.rs".into();
+        app.search_dirty = true;
+        while app.search_results.is_empty() {
+            assert!(Instant::now() < deadline);
+            render(&mut app, &mut frame);
+            std::thread::yield_now();
+        }
+        assert_eq!(app.search_results[0].name, "walker.rs");
+        app.start_scan(std::env::current_dir().unwrap().join("src"));
+        assert!(app.search_results.is_empty());
+        app.cancel_scan();
+    }
 
     #[test]
     fn name_matches_ascii_substring() {
@@ -1364,12 +1458,8 @@ mod tests {
 
     #[test]
     fn combine_paths_concatenates_steps() {
-        let base = NodePath {
-            steps: vec![1, 2],
-        };
-        let rel = NodePath {
-            steps: vec![3, 4],
-        };
+        let base = NodePath { steps: vec![1, 2] };
+        let rel = NodePath { steps: vec![3, 4] };
         let combined = combine_paths(&base, &rel);
         assert_eq!(combined.steps, vec![1, 2, 3, 4]);
     }
