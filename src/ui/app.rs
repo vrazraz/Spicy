@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(crate) const PRODUCT_NAME: &str = env!("PRODUCT_NAME");
+pub(crate) const PRODUCT_NAME: &str = concat!(env!("PRODUCT_NAME"), " 3D");
 const TOOLTIP_DELAY: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
@@ -131,6 +131,8 @@ impl SpicyApp {
         let mut fonts = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
         dial::install(&mut fonts);
+        // The first frame only uses a handful of digits, letters and icons.
+        cc.egui_ctx.options_mut(|o| o.preload_font_glyphs = false);
         cc.egui_ctx.set_fonts(fonts);
 
         // Slightly larger default text for readability; disable egui tween animations
@@ -542,6 +544,16 @@ impl SpicyApp {
 }
 
 impl eframe::App for SpicyApp {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        // egui sizes each row of the font atlas to the GPU texture limit (often
+        // 16384). The only other app texture is the 128 px logo. Let the atlas
+        // grow vertically as needed instead of reserving thousands of empty columns.
+        if let Some(limit) = input.max_texture_side {
+            let scale = input.viewport().native_pixels_per_point.unwrap_or(1.);
+            input.max_texture_side = Some(limit.min(if scale > 1. { 2048 } else { 1024 }));
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let palette = theme::apply(ctx, self.theme_mode);
         self.pump_scan_events();
@@ -825,7 +837,7 @@ impl eframe::App for SpicyApp {
                         let Some(tree) = self.tree.clone() else {
                             return;
                         };
-                        const NAV_ANIM_MS: u64 = 420;
+                        const NAV_ANIM_MS: u64 = 610;
                         let transition_progress = self.nav_anim_start.map(|t| {
                             (t.elapsed().as_secs_f32() / (NAV_ANIM_MS as f32 / 1000.0))
                                 .clamp(0.0, 1.0)
@@ -893,6 +905,11 @@ impl eframe::App for SpicyApp {
                         }
 
                         // Right-click: capture target for context menu (regular segments only).
+                        // The response also spans the gaps and hub. Never reopen
+                        // a previous item's menu on empty space after rotating.
+                        if resp.response.secondary_clicked() {
+                            self.context_target = None;
+                        }
                         if let Some(rc) = resp.right_clicked.clone() {
                             match rc.kind {
                                 SegmentKind::Regular => {
@@ -1165,6 +1182,46 @@ mod tests {
     }
 
     #[test]
+    fn right_click_on_empty_space_clears_the_previous_context_target() {
+        use eframe::App;
+        let ctx = egui::Context::default();
+        let mut app = SpicyApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let mut frame = eframe::Frame::_new_kittest();
+        let src = std::env::current_dir().unwrap().join("src");
+        app.start_scan(src.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(app.state, State::Scanning) {
+            assert!(Instant::now() < deadline);
+            app.pump_scan_events();
+            std::thread::yield_now();
+        }
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 760.));
+        let pos = egui::pos2(74., 118.);
+        let mut input = egui::RawInput {
+            screen_rect: Some(rect),
+            events: vec![egui::Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| app.update(ctx, &mut frame));
+        app.nav_anim_start = None;
+        app.context_target = Some(ContextTarget {
+            absolute_path: NodePath::root(),
+            display_path: src,
+            is_dir: true,
+        });
+        for pressed in [true, false] {
+            input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let _ = ctx.run(input, |ctx| app.update(ctx, &mut frame));
+        assert!(app.context_target.is_none());
+    }
+
+    #[test]
     fn space_opens_dial_and_escape_restores_the_live_chart() {
         use eframe::App;
         let ctx = egui::Context::default();
@@ -1201,7 +1258,12 @@ mod tests {
             std::thread::yield_now();
         }
         render(&mut app, 0., None);
+        // Entrance and dragging share the live mesh. Check the cache once
+        // the last entrance frame has been rendered.
+        app.nav_anim_start = None;
+        render(&mut app, 0.05, None);
         let mesh = app.sunburst_baked.as_ref().unwrap().wheel.base_mesh.clone();
+        assert!(!mesh.indices.is_empty());
         render(&mut app, 0.1, Some(egui::Key::Space));
         assert!(app.dial.visible());
         render(&mut app, 0.6, None);
@@ -1259,7 +1321,10 @@ mod tests {
         }
         assert!(matches!(app.scan_info, Some((Backend::Walk, _, None))));
         render(&mut app, &mut frame);
+        app.nav_anim_start = None;
+        render(&mut app, &mut frame);
         let mesh = app.sunburst_baked.as_ref().unwrap().wheel.base_mesh.clone();
+        assert!(!mesh.indices.is_empty());
         render(&mut app, &mut frame);
         assert!(Arc::ptr_eq(
             &mesh,

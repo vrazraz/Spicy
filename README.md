@@ -1,6 +1,9 @@
-# Spicy
+# Spicy 3D
 
-[**Download Spicy.exe for Windows x64**](https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe) · [Releases and checksums](https://github.com/vrazraz/Spicy/releases/latest)
+This branch contains the **Windows x64 3D preview**. Build it with
+`./scripts/build-3d.ps1` in PowerShell, then open `dist/Spicy-3D.exe`.
+The [published flat version](https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe)
+can run alongside it.
 
 **Interactive sunburst visualizer for Windows disk space.** Written in Rust
 with `egui` + `glow`. Single portable `.exe` (~4 MB), zero install.
@@ -10,9 +13,8 @@ is clickable, zoomable, and removable.
 
 ## Highlights
 
-- **Sunburst diagram** up to 10 nested rings, progressively thinning by 5% per
-  level. Auto-colored via path hashing, free disk space rendered as a separate
-  segment at root level.
+- **3D sunburst diagram** with up to 10 rings. Descendants inherit their
+  parent folder's hue. Free disk space has a separate sector at the root.
 - **Whole NTFS drives** use a read-only MFT scanner when the volume is
   accessible. Two reusable buffers overlap reads with parallel record decoding.
 - **Folders and other drives** use parallel `FindFirstFileExW` enumeration.
@@ -27,6 +29,11 @@ is clickable, zoomable, and removable.
 - **i18n**: Russian and English (auto-detected).
 
 ## Drive picker and chart
+
+Drag horizontally to rotate either chart and vertically to adjust its tilt
+between 22° and 48°. A drag never opens a folder. Click a sector or its
+callout to explore it. Hover lifts and expands the sector, with a moving
+highlight around its upper edge.
 
 Spicy opens with one sector per available fixed drive. Each sector shows
 the drive letter and, when space permits, the percentage used. Hover for
@@ -48,27 +55,26 @@ Click to select a command or press **Esc** to cancel.
 
 ## Build
 
-```bash
-cargo build --locked --release
+```powershell
+./scripts/build-3d.ps1
 ```
 
-Binary: `target/release/spicy.exe`.
+The build uses the MSVC x64 target and copies the result to
+`dist/Spicy-3D.exe`, leaving `target/release/spicy.exe` intact.
 
 Optional heap profiling:
 
 ```bash
-cargo build --release --features dhat-profile
-./target/release/spicy.exe   # writes dhat-heap.json on exit
+cargo build --release --target x86_64-pc-windows-msvc --features dhat-profile
+./target/x86_64-pc-windows-msvc/release/spicy.exe   # writes dhat-heap.json on exit
 ```
 
 Open the output in [dhat viewer](https://nnethercote.github.io/dh_view/dh_view.html).
 
 ## Run
 
-Download `Spicy.exe` and double-click it. No installation or Rust toolchain
-is required. Windows may show a warning because the executable is unsigned.
-To verify the download, compare the output of `Get-FileHash .\Spicy.exe`
-with the SHA-256 digest in `Spicy.exe.sha256` from the same release.
+Double-click `dist/Spicy-3D.exe`. Windows may show a warning because the
+executable is unsigned. After the build, the EXE runs without installation.
 
 ### Scanning a drive
 
@@ -110,13 +116,12 @@ cargo test --locked --features bench
 The suite covers directory scans, NTFS records and fragmented layouts,
 malformed input, cancellation, search, deletion and headless UI frames.
 
-## Publishing a version
+## Rendering
 
-Set the package version in `Cargo.toml` to the next stable version, such as
-`0.1.1`. Run `cargo check` to refresh `Cargo.lock`, then commit both files
-and push to `main`. The [release workflow](.github/workflows/release.yml)
-tests and builds the Windows x64 app, creates the matching tag and publishes
-`Spicy.exe` and its SHA-256 checksum. Published versions are skipped.
+The disk uses the existing egui renderer. A shared mesh stores the projected
+faces and the shadow. Picking tests the same triangles in reverse draw order.
+The hover outline animates independently of the cached geometry. The scanner,
+tree storage and MFT cache are shared with the flat version.
 
 ## Project layout
 

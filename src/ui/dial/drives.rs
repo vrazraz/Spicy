@@ -1,6 +1,6 @@
 //! Startup disk picker. Equal sectors keep even a small drive easy to select.
 use super::paint::field;
-use super::radial::{available_radius, reveal, Slice, Wheel, HOVER_GAIN};
+use super::radial::{available_radius, Slice, Wheel, HOVER_GAIN};
 use crate::disks::Disk;
 use crate::i18n::{self, format_size, format_size_pair, Lang};
 use egui::{
@@ -11,8 +11,8 @@ use egui_phosphor::regular::HARD_DRIVES;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 const COLORS: [Color; 8] = [
-    Color::from_rgb(33, 96, 222),
-    Color::from_rgb(115, 67, 208),
+    Color::from_rgb(248, 79, 32),
+    Color::from_rgb(34, 112, 249),
     Color::from_rgb(1, 122, 145),
     Color::from_rgb(199, 59, 98),
     Color::from_rgb(7, 124, 93),
@@ -87,7 +87,13 @@ fn dial_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("dial".into()))
 }
 
-fn usage_track(p: &Painter, center: Pos2, slice: Slice, fraction: f32, alpha: f32) {
+fn usage_track(
+    p: &Painter,
+    project: &impl Fn(Vec2) -> Pos2,
+    slice: Slice,
+    fraction: f32,
+    alpha: f32,
+) {
     let radius = slice.outer - (0.12 * (slice.outer - slice.inner)).clamp(7., 16.);
     let span = slice.span() - 2. * (0.21 * (slice.outer - slice.inner) + 5.) / radius;
     if span * radius < 46. {
@@ -100,9 +106,10 @@ fn usage_track(p: &Painter, center: Pos2, slice: Slice, fraction: f32, alpha: f3
         if sweep * radius < 0.5 {
             continue;
         }
-        let steps = ((sweep * radius / 6.).ceil() as usize).clamp(2, 180);
+        // The projected arc cannot deviate more than its unprojected chord.
+        let steps = ((sweep * (radius / (8. * 0.16)).sqrt()).ceil() as usize).clamp(2, 180);
         let points = (0..=steps)
-            .map(|j| center + Vec2::angled(start + sweep * j as f32 / steps as f32) * radius)
+            .map(|j| project(Vec2::angled(start + sweep * j as f32 / steps as f32) * radius))
             .collect();
         p.add(Shape::line(
             points,
@@ -111,13 +118,20 @@ fn usage_track(p: &Painter, center: Pos2, slice: Slice, fraction: f32, alpha: f3
     }
 }
 
-fn label(p: &Painter, center: Pos2, slice: Slice, disk: &Disk, alpha: f32, ink: Color) {
+fn label(
+    p: &Painter,
+    project: impl Fn(Vec2) -> Pos2,
+    slice: Slice,
+    disk: &Disk,
+    alpha: f32,
+    ink: Color,
+) {
     if alpha <= 0. {
         return;
     }
     let width = slice.outer - slice.inner;
     let radius = slice.inner + 0.46 * width;
-    let point = center + Vec2::angled(slice.angle()) * radius;
+    let point = project(Vec2::angled(slice.angle()) * radius);
     // Bound the lettering by the distance to both moving radial edges. A
     // crowded ring drops its secondary line before shrinking the drive letter.
     let chord = 2. * radius * (0.5 * slice.span().min(PI)).sin();
@@ -142,7 +156,7 @@ fn label(p: &Painter, center: Pos2, slice: Slice, disk: &Disk, alpha: f32, ink: 
             dial_font((size * 0.47).max(11.)),
             text_color.gamma_multiply(detail * 0.91),
         );
-        usage_track(p, center, slice, fraction, alpha * detail);
+        usage_track(p, &project, slice, fraction, alpha * detail);
     }
     p.text(
         point - vec2(0., shift),
@@ -155,8 +169,10 @@ fn label(p: &Painter, center: Pos2, slice: Slice, disk: &Disk, alpha: f32, ink: 
 
 impl Picker {
     pub fn show(&mut self, ui: &mut Ui, disks: &[Disk]) -> Option<usize> {
-        let (rect, response) =
-            ui.allocate_exact_size(ui.available_rect_before_wrap().size(), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(
+            ui.available_rect_before_wrap().size(),
+            Sense::click_and_drag(),
+        );
         let p = ui.painter_at(rect);
         let dark = ui.visuals().dark_mode;
         let ink = if dark {
@@ -215,7 +231,15 @@ impl Picker {
                 .as_ref()
                 .filter(|c| c.count == count)
                 .map_or(now, |c| c.opened);
-            let wheel = Wheel::new(center, (0..count).map(|i| layout.part(i, count)));
+            let wheel = Wheel::new(
+                center,
+                layout.outer,
+                layout.inner * 0.96,
+                (0..count).map(|i| {
+                    let (s, color) = layout.part(i, count);
+                    (s, color, 0)
+                }),
+            );
             self.cached = Some(Cached {
                 rect,
                 count,
@@ -227,59 +251,46 @@ impl Picker {
         let age = (now - state.opened) as f32;
         let wheel = &mut state.wheel;
         let hover = response.hover_pos();
-        let selected = wheel.show(&p, hover, now, age, dark);
+        let selected = wheel.show(&p, &response, (age / 1.29).min(1.), true, dark, |_, _| None);
         for (i, disk) in disks.iter().enumerate() {
-            let start = -FRAC_PI_2 + (TAU / count as f32) * i as f32;
-            let amount = reveal(start, age);
-            let slice = wheel.slice(i);
-            let half = slice.span() * 0.5 * amount;
+            let (slice, amount, project) = wheel.face(i);
+            let text = if dark && selected == Some(i) {
+                Color::from_rgb(12, 15, 22)
+            } else {
+                Color::WHITE
+            };
             label(
                 &p,
-                center,
-                Slice {
-                    start: slice.angle() - half,
-                    end: slice.angle() + half,
-                    outer: slice.inner + amount * (slice.outer - slice.inner),
-                    ..slice
-                },
+                project,
+                slice,
                 disk,
                 ((amount - 0.65) / 0.35).clamp(0., 1.),
-                if dark && selected == Some(i) {
-                    Color::from_rgb(12, 15, 22)
-                } else {
-                    Color::WHITE
-                },
+                text,
             );
         }
-        wheel.hub(
-            &p,
-            layout.inner - 0.07 * (layout.outer - layout.inner) - 5.,
-            now,
-            dark,
-            |idx| {
-                if let Some(disk) = idx.and_then(|i| disks.get(i)) {
-                    let free = format_size(disk.free_bytes);
-                    [
-                        HARD_DRIVES.into(),
-                        format!("{}:", disk.letter),
-                        if ru {
-                            format!("Свободно {free}")
-                        } else {
-                            format!("{free} free")
-                        },
-                    ]
-                } else {
-                    let total = disks
-                        .iter()
-                        .fold(0_u64, |sum, d| sum.saturating_add(d.total_bytes));
-                    [
-                        HARD_DRIVES.into(),
-                        i18n::t("label.disks").into(),
-                        format!("{} {}", i18n::t("label.total"), format_size(total)),
-                    ]
-                }
-            },
-        );
+        wheel.hub(&p, false, now, dark, |idx| {
+            if let Some(disk) = idx.and_then(|i| disks.get(i)) {
+                let free = format_size(disk.free_bytes);
+                [
+                    HARD_DRIVES.into(),
+                    format!("{}:", disk.letter),
+                    if ru {
+                        format!("Свободно {free}")
+                    } else {
+                        format!("{free} free")
+                    },
+                ]
+            } else {
+                let total = disks
+                    .iter()
+                    .fold(0_u64, |sum, d| sum.saturating_add(d.total_bytes));
+                [
+                    HARD_DRIVES.into(),
+                    i18n::t("label.disks").into(),
+                    format!("{} {}", i18n::t("label.total"), format_size(total)),
+                ]
+            }
+        });
         if let Some(i) = selected {
             let disk = &disks[i];
             let (used, total) = format_size_pair(disk.used_bytes(), disk.total_bytes);
@@ -300,9 +311,9 @@ impl Picker {
             });
         }
         let hint = if ru {
-            "Нажмите на сектор, чтобы начать сканирование"
+            "Нажмите на диск для сканирования · Потяните для поворота"
         } else {
-            "Click a drive to start scanning"
+            "Click a drive to scan · Drag to rotate"
         };
         p.text(
             layout.hint,
@@ -319,6 +330,57 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_turns_the_wheel_without_scanning_and_clicking_still_works() {
+        use egui::{Event, PointerButton, RawInput};
+        let mut picker = Picker::default();
+        let disks = ['C', 'E'].map(|letter| Disk {
+            letter,
+            root: letter.to_string(),
+            total_bytes: 1000,
+            free_bytes: 250,
+        });
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        crate::ui::dial::install(&mut fonts);
+        ctx.set_fonts(fonts);
+        let mut draw = |time: f64, pt: Pos2, pressed: Option<bool>| {
+            let mut events = vec![Event::PointerMoved(pt)];
+            if let Some(pressed) = pressed {
+                events.push(Event::PointerButton {
+                    pos: pt,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 760.))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut action = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    action = picker.show(ui, &disks);
+                });
+            });
+            (action, picker.cached.as_ref().unwrap().wheel.rest_anchor(0))
+        };
+        let (_, start) = draw(0., Pos2::ZERO, None);
+        draw(1.5, start, None);
+        draw(1.6, start, Some(true));
+        let end = start - vec2(280., 24.);
+        draw(1.7, end, None);
+        let (action, turned) = draw(1.8, end, Some(false));
+        assert_eq!(action, None);
+        assert!(turned.distance(start) > 80.);
+        draw(2.1, turned, None);
+        draw(2.2, turned, Some(true));
+        assert_eq!(draw(2.3, turned, Some(false)).0, Some(0));
+    }
 
     #[test]
     fn all_drive_counts_fill_one_turn_and_leave_room_for_the_caption() {

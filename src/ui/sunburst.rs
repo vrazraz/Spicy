@@ -1,3 +1,4 @@
+mod callouts;
 use super::dial::{
     self,
     radial::{available_radius, Slice, Wheel, HOVER_GAIN},
@@ -10,7 +11,7 @@ use std::f32::consts::TAU;
 const MAX_RINGS: usize = 10;
 const MIN_VISIBLE_FRACTION: f32 = 0.01; // 1% rule
 const MIN_DRAW_SWEEP: f32 = 0.0015;
-const RING_THICKNESS_RATIO: f32 = 0.95; // each deeper ring 5% thinner
+const RING_THICKNESS_RATIO: f32 = 0.86;
 const FREE_SPACE_COLOR: Color32 = Color32::from_rgb(90, 96, 104);
 
 #[derive(Clone, Debug)]
@@ -102,7 +103,6 @@ pub struct BakedSunburst {
     pub(super) wheel: Wheel,
     rect_size: Vec2,
     pub center: Pos2,
-    inner_r: f32,
 }
 
 struct LevelRadii {
@@ -120,7 +120,7 @@ fn compute_layout(rect: Rect, depth: usize) -> (Pos2, f32, Vec<LevelRadii>) {
     let mut r = inner;
     let levels = (0..depth)
         .map(|_| {
-            let gap = (width * 0.075).clamp(1., 5.).min(width * 0.18);
+            let gap = (radius * (3.2 / 285.)).min(width * 0.21);
             let band = LevelRadii {
                 r0: r,
                 r1: r + width - gap,
@@ -138,6 +138,8 @@ pub fn bake(data: &SunburstData, rect: Rect) -> BakedSunburst {
     let (center, inner_r, levels) = compute_layout(rect, depth);
     let wheel = Wheel::new(
         center,
+        levels.last().unwrap().r1,
+        inner_r * 0.976,
         data.segments.iter().map(|seg| {
             let band = &levels[seg.level - 1];
             (
@@ -148,6 +150,7 @@ pub fn bake(data: &SunburstData, rect: Rect) -> BakedSunburst {
                     outer: band.r1,
                 },
                 seg.color,
+                seg.level - 1,
             )
         }),
     );
@@ -155,7 +158,6 @@ pub fn bake(data: &SunburstData, rect: Rect) -> BakedSunburst {
         wheel,
         center,
         rect_size: rect.size(),
-        inner_r,
     }
 }
 
@@ -178,7 +180,7 @@ pub fn show(
     transition_progress: Option<f32>,
     describe: impl Fn(&NodePath) -> (String, u64),
 ) -> SunburstResponse {
-    let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let p = ui.painter_at(rect);
     let bounds = chart_bounds(rect, controls);
     let dark = ui.visuals().dark_mode;
@@ -191,16 +193,20 @@ pub fn show(
     let b = baked.as_mut().unwrap();
     let center = b.center;
     let point = response.hover_pos();
-    let age = transition_progress.unwrap_or(1.) * 0.44;
     dial::field(&p, rect, center, dark);
-    let hovered_idx = b.wheel.show(&p, point, now, age, dark);
-    let r = b.inner_r * 0.89;
-    let hub = point.is_some_and(|v| v.distance(center) < r);
+    let hovered_idx = b.wheel.show(
+        &p,
+        &response,
+        transition_progress.unwrap_or(1.),
+        false,
+        dark,
+        |wheel, pt| callouts::show(&p, rect, data, wheel, &describe, pt, dark),
+    );
+    let hub = !response.dragged() && point.is_some_and(|v| b.wheel.over_hub(v));
     if hub {
-        dial::ring(&p, center, r);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    b.wheel.hub(&p, r, now, dark, |idx| {
+    b.wheel.hub(&p, hub, now, dark, |idx| {
         let Some(idx) = idx else {
             let size = if let Some(total) = scan_total {
                 let (a, b) = format_size_pair(data.root_size, total);
@@ -351,7 +357,11 @@ fn build_segments(
                 level,
                 start: seg_start,
                 end: seg_end,
-                color: Color32::from_gray(150),
+                color: if path.steps.is_empty() {
+                    Color32::from_gray(150)
+                } else {
+                    color_for(&path).lerp_to_gamma(Color32::from_gray(196), 0.48)
+                },
                 kind: SegmentKind::Aggregate {
                     count: small_count,
                     size: small_total,
@@ -362,13 +372,41 @@ fn build_segments(
 }
 
 fn color_for(path: &NodePath) -> Color32 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &i in &path.steps {
-        h ^= (i as u64).wrapping_mul(0x100000001b3);
-        h = h.wrapping_mul(0x100000001b3);
+    // Preserve a folder's hue through all its descendants. The nine anchors
+    // follow the landing page; spread smaller siblings between those hues.
+    const HUES: [f32; 9] = [12., 36., 92., 166., 218., 251., 274., 309., 337.];
+    let Some((&root, steps)) = path.steps.split_first() else {
+        return FREE_SPACE_COLOR;
+    };
+    let mut hue = HUES[root as usize % HUES.len()] + 13. * (root / 9) as f32;
+    if steps.is_empty() {
+        let luminance = match root {
+            2 => 0.47,
+            3 => 0.40,
+            _ => 0.55,
+        };
+        return hsl_to_color32((hue / 360.).fract(), 0.94, luminance);
     }
-    let hue = ((h % 360) as f32) / 360.0;
-    hsl_to_color32(hue, 0.72, 0.60)
+    let mut hash = root.wrapping_mul(0x9e3779b9);
+    for &step in steps {
+        hash = (hash ^ step)
+            .wrapping_mul(0x85ebca6b)
+            .wrapping_add(0xc2b2ae35);
+        hue += ((hash >> 24) as f32 / 255. - 0.5) * 18.;
+    }
+    let hue = hue.rem_euclid(360.);
+    let light =
+        0.54 + 0.035 * steps.len().min(6) as f32 + ((hash & 255) as f32 / 255. - 0.5) * 0.12
+            - if (135.0..185.).contains(&hue) {
+                0.10
+            } else {
+                0.
+            };
+    hsl_to_color32(
+        hue / 360.,
+        0.78 + 0.2 * ((hash >> 8) & 255) as f32 / 255.,
+        light,
+    )
 }
 
 fn hsl_to_color32(h: f32, s: f32, l: f32) -> Color32 {
@@ -396,6 +434,53 @@ fn hsl_to_color32(h: f32, s: f32, l: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badges_select_only_their_visible_root_items() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        dial::install(&mut fonts);
+        ctx.set_fonts(fonts);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 740.));
+        let data = SunburstData {
+            segments: (0..4)
+                .map(|i| SegmentMeta {
+                    path: NodePath::root().push(i),
+                    level: 1,
+                    start: i as f32 * TAU / 4.,
+                    end: (i + 1) as f32 * TAU / 4.,
+                    color: Color32::LIGHT_RED,
+                    kind: SegmentKind::Regular,
+                })
+                .collect(),
+            root_name: "root".into(),
+            root_size: 4096,
+        };
+        let wheel = bake(&data, rect).wheel;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ctx| {
+                let p = ctx.debug_painter();
+                let describe = |_: &NodePath| ("Folder".to_string(), 1024);
+                for (side, i) in [(1., 0), (-1., 2)] {
+                    let pt = rect.center()
+                        + Vec2::new(0.68 * wheel.radius() + 24., -0.79 * wheel.radius()) * side;
+                    assert_eq!(
+                        callouts::show(&p, rect, &data, &wheel, &describe, Some(pt), true),
+                        Some(i)
+                    );
+                    let narrow = Rect::from_center_size(rect.center(), Vec2::splat(390.));
+                    assert_eq!(
+                        callouts::show(&p, narrow, &data, &wheel, &describe, Some(pt), false),
+                        None
+                    );
+                }
+            },
+        );
+    }
 
     #[test]
     fn chart_hub_fits_above_an_expanded_search_panel() {

@@ -13,18 +13,18 @@ pub(in crate::ui) struct Wedge {
 }
 
 #[derive(Clone, Copy)]
-struct Point {
-    p: Pos2,
-    n: Vec2,
+pub(super) struct Point {
+    pub p: Pos2,
+    pub n: Vec2,
 }
 
-struct Contour {
-    points: Vec<Point>,
-    outer_count: usize,
-    corner: f32,
+pub(super) struct Contour {
+    pub points: Vec<Point>,
+    pub outer_count: usize,
+    pub corner: f32,
 }
 
-enum Detail {
+pub(super) enum Detail {
     Chart,
     Highlight,
 }
@@ -64,7 +64,7 @@ impl Contour {
 }
 
 impl Wedge {
-    fn contour(&self, detail: Detail) -> Option<Contour> {
+    pub(super) fn contour(&self, detail: Detail) -> Option<Contour> {
         let width = self.outer - self.inner;
         if width <= 0.01 || self.inner <= 0. || self.span <= 0.0001 {
             return None;
@@ -97,7 +97,7 @@ impl Wedge {
             Detail::Chart => {
                 // A chord's deviation from its arc is at most r * angle² / 8.
                 // The chart needs no extra samples along the straight edges.
-                let steps = |r: f32, sweep: f32| (sweep * (r / (8. * 0.16)).sqrt()).ceil() as usize;
+                let steps = |r: f32, sweep: f32| (sweep * (r / (8. * 0.22)).sqrt()).ceil() as usize;
                 (
                     steps(self.outer.max(8.), self.span - 2. * x).clamp(1, 384),
                     steps(corner, FRAC_PI_2 + x).clamp(1, 16),
@@ -136,33 +136,6 @@ impl Wedge {
         Some(outline)
     }
 
-    /// Append one sector to the chart batch. The fill, tinted hairline and
-    /// transparent fringe preserve the opacity of translucent sectors.
-    pub(in crate::ui) fn append_color(&self, mesh: &mut Mesh, fill: Color32) {
-        if fill.a() == 0 {
-            return;
-        }
-        let Some(c) = self.contour(Detail::Chart) else {
-            return;
-        };
-        let shade = Color32::from_black_alpha(fill.a());
-        let inner = fill.lerp_to_gamma(shade, 0.045);
-        let outer = fill.lerp_to_gamma(Color32::from_white_alpha(fill.a()), 0.085);
-        let edge = fill.lerp_to_gamma(shade, 0.14);
-        let width = self.outer - self.inner;
-        let hairline = (c.corner * 0.8).min(0.62);
-        let fringe = (self.inner * 0.5).min(0.72);
-        mesh.reserve_vertices(c.points.len() * 3);
-        mesh.reserve_triangles(c.points.len() * 5);
-        for &Point { p, n } in &c.points {
-            let t = ((p.distance(self.center) - self.inner) / width).clamp(0., 1.);
-            mesh.colored_vertex(p - hairline * n, inner.lerp_to_gamma(outer, t));
-            mesh.colored_vertex(p, edge);
-            mesh.colored_vertex(p + fringe * n, Color32::TRANSPARENT);
-        }
-        c.connect(mesh, 3);
-    }
-
     pub fn paint(
         &self,
         painter: &Painter,
@@ -182,24 +155,7 @@ impl Wedge {
         }
     }
 
-    /// Draw only the illuminated perimeter over an existing chart sector.
-    pub(in crate::ui) fn paint_glow(&self, painter: &Painter, glow: f32, time: f32, scale: f32) {
-        if glow <= 0.001 || scale <= 0. {
-            return;
-        }
-        let mesh = self.mesh(
-            None,
-            glow,
-            time,
-            scale,
-            painter.ctx().pixels_per_point().recip(),
-        );
-        if !mesh.indices.is_empty() {
-            painter.add(mesh);
-        }
-    }
-
-    fn mesh(
+    pub(super) fn mesh(
         &self,
         surface: Option<(Color32, Color32)>,
         glow: f32,
@@ -279,7 +235,7 @@ impl Wedge {
     }
 }
 
-fn ribbon(mesh: &mut Mesh, first: usize, count: usize, stride: usize) {
+pub(super) fn ribbon(mesh: &mut Mesh, first: usize, count: usize, stride: usize) {
     for j in 0..count {
         let a = (first + j * stride) as u32;
         let b = (first + ((j + 1) % count) * stride) as u32;
@@ -323,6 +279,15 @@ pub(super) fn halo(painter: &Painter, center: Pos2, radius: f32, glow: f32, time
 
 /// A horizontal capsule with a circular halo as the zero-length case.
 pub(super) fn capsule_halo(painter: &Painter, rect: egui::Rect, glow: f32, time: f32, scale: f32) {
+    halo_mesh(painter, rect, glow, time, scale, 1.);
+}
+
+pub(super) fn ellipse_halo(p: &Painter, center: Pos2, axes: Vec2, time: f32) {
+    let rect = egui::Rect::from_center_size(center, Vec2::splat(2. * axes.x));
+    halo_mesh(p, rect, 1., time, 1., axes.y / axes.x);
+}
+
+fn halo_mesh(painter: &Painter, rect: egui::Rect, glow: f32, time: f32, scale: f32, aspect: f32) {
     let radius = rect.height() * 0.5;
     if glow <= 0.001 || radius <= 0. || scale <= 0. {
         return;
@@ -353,7 +318,7 @@ pub(super) fn capsule_halo(painter: &Painter, rect: egui::Rect, glow: f32, time:
         let origin = center + Vec2::new(x, 0.);
         for (d, alpha) in rings {
             mesh.colored_vertex(
-                origin + n * (radius + d * scale),
+                origin + Vec2::new(n.x, n.y * aspect) * (radius + d * scale),
                 color.gamma_multiply(glow * weight * alpha),
             );
         }
@@ -442,81 +407,5 @@ mod tests {
             // Keep every such disc away from the middle of the sector.
             assert!(a.distance(center) > a.distance(b).max(a.distance(c)));
         }
-    }
-
-    #[test]
-    fn chart_appends_disjoint_sectors_with_partial_alpha_and_an_aa_fringe() {
-        let mut batch = Mesh::default();
-        for (i, alpha) in [255, 55].into_iter().enumerate() {
-            let mut w = wedge(PI - 0.015, 28.);
-            w.angle += PI * i as f32;
-            let first = batch.vertices.len();
-            let start = batch.indices.len();
-            w.append_color(
-                &mut batch,
-                Color32::from_rgba_unmultiplied(61, 146, 242, alpha),
-            );
-            assert!(batch.is_valid());
-            assert!(batch.indices.len() > start);
-            assert!(batch.indices[start..]
-                .iter()
-                .all(|&idx| idx >= first as u32));
-            for v in batch.vertices[first..].chunks_exact(3) {
-                assert_eq!(v[0].color.a(), alpha);
-                assert_eq!(v[1].color.a(), alpha);
-                assert_eq!(v[2].color, Color32::TRANSPARENT);
-            }
-        }
-        let count = batch.vertices.len();
-        wedge(PI, 0.).append_color(&mut batch, Color32::RED);
-        wedge(0., 12.).append_color(&mut batch, Color32::RED);
-        wedge(PI, 12.).append_color(&mut batch, Color32::TRANSPARENT);
-        assert_eq!(batch.vertices.len(), count);
-    }
-
-    #[test]
-    fn chart_caps_and_fill_stay_in_the_annulus_at_extreme_angles() {
-        for (span, inner, width) in [
-            (PI, 90., 85.),
-            (TAU - 0.005, 290., 18.),
-            (TAU - 0.03, 2., 3.),
-            (0.003, 50., 16.),
-            (0.12, 12., 0.6),
-        ] {
-            let mut w = wedge(span, width);
-            w.inner = inner;
-            w.outer = inner + width;
-            let mut mesh = Mesh::default();
-            w.append_color(&mut mesh, Color32::LIGHT_BLUE);
-            assert!(mesh.is_valid() && !mesh.indices.is_empty());
-            for v in &mesh.vertices {
-                assert!(v.pos.is_finite());
-                if v.color.a() > 0 {
-                    let d = v.pos - w.center;
-                    let offset = (d.angle() - w.angle + PI).rem_euclid(TAU) - PI;
-                    assert!(offset.abs() <= span * 0.5 + 0.0001);
-                    assert!((w.inner - 0.001..=w.outer + 0.001).contains(&d.length()));
-                }
-            }
-            for tri in mesh.indices.chunks_exact(3) {
-                let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| &mesh.vertices[i as usize]);
-                if [a, b, c].iter().all(|v| v.color.a() > 0) {
-                    let mid = a.pos + (b.pos - a.pos) / 3. + (c.pos - a.pos) / 3.;
-                    assert!(w.center.distance(mid) >= w.inner - 0.17);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn short_chart_arcs_use_a_compact_batch() {
-        let mut mesh = Mesh::default();
-        for j in 0..100 {
-            let mut w = wedge(TAU / 100. - 0.01, 20.);
-            w.angle = TAU * j as f32 / 100.;
-            w.append_color(&mut mesh, Color32::RED);
-        }
-        assert!(mesh.is_valid());
-        assert!(mesh.vertices.len() <= 5_000);
     }
 }

@@ -249,17 +249,6 @@ pub(super) fn segment_hint(ui: &Ui, content: impl FnOnce(&mut Ui, &crate::theme:
         });
 }
 
-pub(super) fn ring(p: &egui::Painter, center: Pos2, radius: f32) {
-    mesh::halo(
-        p,
-        center,
-        radius,
-        1.,
-        light_time(p),
-        (radius / 32.).clamp(0.68, 1.),
-    );
-}
-
 fn frame(rect: Rect) -> (Pos2, f32) {
     let scale = (rect.area() / 800_000.)
         .sqrt()

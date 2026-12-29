@@ -1,8 +1,10 @@
 //! A single angular map keeps every level of a sunburst aligned as a slice grows.
+mod solid;
 use super::mesh::Wedge;
 use super::motion::{delta, ease};
 use super::paint;
 use egui::{vec2, Color32 as Color, Mesh, Painter, Pos2, Rect, Stroke, Vec2};
+use solid::{Batch, View};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
@@ -76,23 +78,6 @@ impl Slice {
             outer: lerp(self.outer, to.outer),
         }
     }
-    fn shape(self, center: Pos2, k: f32) -> Wedge {
-        let w = self.width();
-        let gap = ((w * 0.078).clamp(1.1, 7.) / self.inner.max(1.)).min(self.span() * 0.22);
-        Wedge {
-            center,
-            angle: self.angle(),
-            span: (self.span() - gap) * k,
-            inner: self.inner,
-            outer: self.inner + w * k,
-            corner: (w * 0.23).min(17.),
-        }
-    }
-}
-
-pub(super) fn reveal(start: f32, age: f32) -> f32 {
-    let phase = (start + FRAC_PI_2).rem_euclid(TAU) / TAU;
-    ease((age - phase * 0.29) / 0.14)
 }
 
 struct Part {
@@ -101,88 +86,143 @@ struct Part {
     current: Slice,
     to: Slice,
     color: Color,
+    level: usize,
+    height: f32,
     from_light: f32,
     light: f32,
+    reveal: f32,
+    twist: f32,
+}
+
+impl Part {
+    fn surface(&self, view: View) -> (Wedge, f32) {
+        let s = self.current;
+        let r = 0.78 + 0.22 * self.reveal;
+        let gap = (2.05 * view.unit).min(0.13 * s.span() * s.inner);
+        let corner = ((4.3 - 0.46 * self.level as f32).max(1.) * view.unit)
+            .min((s.span() * s.inner - 2. * gap) * 0.27)
+            .min(s.width() * 0.22);
+        let wedge = Wedge {
+            center: Pos2::ZERO,
+            angle: s.angle() - view.turn - self.twist,
+            span: s.span() - 4. * gap / (s.inner + s.outer),
+            inner: s.inner * r,
+            outer: s.outer * r,
+            corner: corner * r,
+        };
+        let top = -30. + self.height * (0.04 + 0.96 * self.reveal) + 15. * self.light;
+        (wedge, top * view.unit)
+    }
 }
 
 pub(in crate::ui) struct Wheel {
-    center: Pos2,
+    view: View,
     parts: Vec<Part>,
     selected: Option<usize>,
     previous: Option<usize>,
     changed: f64,
     pub base_mesh: Arc<Mesh>,
-    focused_mesh: Option<(bool, Arc<Mesh>)>,
+    batch: Batch,
+    last_frame: Option<(f32, f32, bool)>,
+    last_point: Option<Pos2>,
+    hub_radius: f32,
 }
 
 impl Wheel {
-    pub fn new(center: Pos2, parts: impl IntoIterator<Item = (Slice, Color)>) -> Self {
-        let mut mesh = Mesh::default();
+    pub fn new(
+        center: Pos2,
+        radius: f32,
+        hub_radius: f32,
+        parts: impl IntoIterator<Item = (Slice, Color, usize)>,
+    ) -> Self {
         let parts = parts
             .into_iter()
-            .map(|(base, color)| {
-                base.shape(center, 1.).append_color(&mut mesh, color);
+            .enumerate()
+            .map(|(i, (base, color, level))| {
+                let depth = [64., 53., 44., 36., 29., 24.]
+                    .get(level)
+                    .copied()
+                    .unwrap_or(22.);
+                let height = depth
+                    + ((i + 1) as f32 * 9.37).sin() * 3.8
+                    + (16.2 * (base.span() / TAU).sqrt()).min(6.);
                 Part {
                     base,
                     color,
+                    level,
+                    height,
                     from: base,
                     current: base,
                     to: base,
                     from_light: 0.,
                     light: 0.,
+                    reveal: 0.,
+                    twist: 0.,
                 }
             })
             .collect();
         Self {
-            center,
+            view: View::new(center, radius),
             parts,
             selected: None,
             previous: None,
             changed: -1.,
-            base_mesh: Arc::new(mesh),
-            focused_mesh: None,
+            base_mesh: Default::default(),
+            batch: Batch::default(),
+            last_frame: None,
+            last_point: None,
+            hub_radius,
         }
     }
-    pub fn slice(&self, i: usize) -> Slice {
-        self.parts[i].current
+    pub fn center(&self) -> Pos2 {
+        self.view.center
     }
-
-    fn hit(&self, v: Vec2, age: f32) -> Option<usize> {
-        let r = v.length();
-        let angle = v.angle();
-        let inside = |part: &Part| {
-            let s = part.current;
-            if r < s.inner || r > s.outer {
-                return false;
-            }
-            let k = reveal(part.base.start, age);
-            if k < 0.01 {
-                return false;
-            }
-            let visible = s.shape(self.center, k);
-            r <= visible.outer && delta(angle, visible.angle).abs() <= visible.span * 0.5
-        };
-        // The raised wedge is painted last so it owns its exposed edges.
+    pub fn radius(&self) -> f32 {
+        self.view.unit * 285.
+    }
+    pub fn selected(&self) -> Option<usize> {
         self.selected
-            .filter(|&i| inside(&self.parts[i]))
-            .or_else(|| self.parts.iter().position(inside))
     }
-    fn update(&mut self, now: f64, age: f32, point: Option<Vec2>) -> bool {
-        let k = ease((now - self.changed) as f32 / 0.19);
-        for (i, part) in self.parts.iter_mut().enumerate() {
-            part.current = part.from.mix(part.to, k);
-            let target = if Some(i) == self.selected { 1. } else { 0. };
-            part.light = part.from_light + (target - part.from_light) * k;
-        }
-        let hit = point.and_then(|v| self.hit(v, age));
+    pub fn rest_anchor(&self, i: usize) -> Pos2 {
+        let part = &self.parts[i];
+        let s = part.base;
+        self.view.project(
+            Vec2::angled(s.angle() - self.view.turn) * ((s.inner + s.outer) * 0.5),
+            (part.height - 30.) * self.view.unit,
+        )
+    }
+    pub fn anchor(&self, i: usize) -> Pos2 {
+        let (w, z) = self.parts[i].surface(self.view);
+        self.view
+            .project(Vec2::angled(w.angle) * ((w.inner + w.outer) * 0.5), z)
+    }
+    pub fn face(&self, i: usize) -> (Slice, f32, impl Fn(Vec2) -> Pos2) {
+        let view = self.view;
+        let part = &self.parts[i];
+        let (w, z) = part.surface(view);
+        let slice = Slice {
+            start: w.angle - w.span * 0.5,
+            end: w.angle + w.span * 0.5,
+            inner: w.inner,
+            outer: w.outer,
+        };
+        (slice, part.reveal, move |v| view.project(v, z))
+    }
+    fn hub_size(&self) -> Vec2 {
+        self.hub_radius * vec2(1., self.view.cos + 0.02)
+    }
+    pub fn over_hub(&self, point: Pos2) -> bool {
+        ((point - self.view.hub()) / self.hub_size()).length_sq() <= 1.
+    }
+    fn select(&mut self, hit: Option<usize>, now: f64) -> bool {
         if hit == self.selected {
-            return k < 1.;
+            return false;
         }
-        self.focused_mesh = None;
         self.previous = self.selected;
         self.selected = hit;
         self.changed = now;
-        let focus = hit.map(|idx| self.parts[idx].base);
+        self.last_frame = None;
+        let focus = hit.map(|i| self.parts[i].base);
         for (i, part) in self.parts.iter_mut().enumerate() {
             part.from = part.current;
             part.from_light = part.light;
@@ -190,66 +230,95 @@ impl Wheel {
         }
         true
     }
-    fn mesh(&self, age: f32, dark: bool) -> Arc<Mesh> {
-        let mut mesh = Mesh::default();
-        // Draw the raised sector last so its tinted surface covers adjacent rings.
-        let rest = (0..self.parts.len()).filter(|&i| Some(i) != self.selected);
-        for i in rest.chain(self.selected) {
-            let part = &self.parts[i];
-            let k = reveal(part.base.start, age);
-            if k < 0.01 {
-                continue;
-            }
-            let start = mesh.vertices.len();
-            part.current
-                .shape(self.center, k)
-                .append_color(&mut mesh, part.color.gamma_multiply(k));
-            if part.light > 0. {
-                for vertex in &mut mesh.vertices[start..] {
-                    vertex.color = super::hover_tint(vertex.color, dark, part.light);
-                }
-            }
+    fn rebuild(&mut self, now: f64, progress: f32, dark: bool, initial: bool) -> bool {
+        let k = ease((now - self.changed) as f32 / 0.19);
+        let key = (k, progress, dark);
+        if self.last_frame == Some(key) {
+            return k < 1. || progress < 1.;
         }
-        Arc::new(mesh)
+        self.last_frame = Some(key);
+        for (i, part) in self.parts.iter_mut().enumerate() {
+            part.current = part.from.mix(part.to, k);
+            let target = if self.selected == Some(i) { 1. } else { 0. };
+            part.light = part.from_light + (target - part.from_light) * k;
+            let phase = (part.base.angle() + FRAC_PI_2).rem_euclid(TAU) / TAU;
+            let delay = part.level.min(5) as f32 * 0.058 + phase * (360. / 1060.);
+            part.reveal = ease((progress * 1.43 - delay) / 0.77);
+            part.twist = (1. - part.reveal) * if initial { 24_f32 } else { 11_f32 }.to_radians();
+        }
+        // Keep one allocation through drags, entrance and hover. If egui still
+        // holds a previous frame, start empty instead of copying all vertices.
+        if Arc::get_mut(&mut self.base_mesh).is_none() {
+            self.base_mesh = Default::default();
+        }
+        self.batch.build(
+            Arc::get_mut(&mut self.base_mesh).unwrap(),
+            self.view,
+            &self.parts,
+            dark,
+        );
+        k < 1. || (!initial && progress < 1.) || self.parts.iter().any(|s| s.reveal < 1.)
     }
+
     pub fn show(
         &mut self,
         p: &Painter,
-        point: Option<Pos2>,
-        now: f64,
-        age: f32,
+        response: &egui::Response,
+        progress: f32,
+        initial: bool,
         dark: bool,
+        badges: impl FnOnce(&Self, Option<Pos2>) -> Option<usize>,
     ) -> Option<usize> {
-        let moving = self.update(now, age, point.map(|v| v - self.center)) || age < 0.43;
-        let mesh = if moving {
-            p.ctx().request_repaint();
-            self.mesh(age, dark)
-        } else if self.selected.is_none() {
-            self.base_mesh.clone()
+        let now = p.ctx().input(|i| i.time);
+        let drag = response.dragged_by(egui::PointerButton::Primary);
+        if drag {
+            self.view.drag(response.drag_delta());
+            self.last_frame = None;
+            p.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        let moving = self.rebuild(now, progress, dark, initial);
+        p.add(egui::Shape::Mesh(self.base_mesh.clone()));
+        let point = response.hover_pos().filter(|&v| !drag && !self.over_hub(v));
+        let badge = if drag || progress < 0.85 {
+            None
         } else {
-            if self
-                .focused_mesh
-                .as_ref()
-                .is_none_or(|(was_dark, _)| *was_dark != dark)
-            {
-                self.focused_mesh = Some((dark, self.mesh(age, dark)));
-            }
-            self.focused_mesh.as_ref().unwrap().1.clone()
+            badges(self, point)
         };
-        p.add(egui::Shape::Mesh(mesh));
-        if let Some(i) = self.selected {
+        let hit = badge.or_else(|| {
+            point.and_then(|pt| {
+                // Stabilize hover on a moving edge, but always resolve an actual
+                // click against the visible faces, including right-click menus.
+                if self.last_point == point
+                    && self.selected.is_some()
+                    && progress >= 1.
+                    && !response.clicked()
+                    && !response.secondary_clicked()
+                {
+                    self.selected
+                } else {
+                    self.batch.pick(&self.base_mesh, pt)
+                }
+            })
+        });
+        self.last_point = point;
+        if self.select(hit, now) {
+            p.ctx().request_repaint();
+        } else if moving {
+            // Match the running outline's cadence on high refresh rate displays.
+            p.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(8));
+        }
+        if let Some(i) = hit {
             let part = &self.parts[i];
-            let k = reveal(part.base.start, age);
-            let a = part.light * k;
-            if a > 0.001 {
-                let s = part.current;
-                let scale = (s.width() / 52.).clamp(0.45, 1.32);
-                s.shape(self.center, k)
-                    .paint_glow(p, a, super::light_time(p), scale);
+            let light = part.light * part.reveal;
+            if light > 0.001 {
+                let (w, z) = part.surface(self.view);
+                self.view.glow(&w, z, light, p);
             }
         }
-        self.selected
+        hit
     }
+
     pub fn cursor(&self, p: &Painter, point: Option<Pos2>) {
         if let Some(pt) = point.filter(|_| self.selected.is_some() && p.ctx().input(|i| i.focused))
         {
@@ -260,7 +329,7 @@ impl Wheel {
     pub fn hub(
         &self,
         p: &Painter,
-        radius: f32,
+        highlight: bool,
         now: f64,
         dark: bool,
         label: impl Fn(Option<usize>) -> [String; 3],
@@ -268,7 +337,7 @@ impl Wheel {
         use egui::{emath::Rot2, epaint::TextShape, FontFamily, FontId};
         let (paper, ink, muted) = if dark {
             (
-                Color::from_rgb(42, 45, 53),
+                Color::from_rgb(19, 20, 24),
                 Color::WHITE,
                 Color::from_rgb(193, 201, 217),
             )
@@ -279,15 +348,26 @@ impl Wheel {
                 Color::from_rgb(68, 76, 90),
             )
         };
-        let c = self.center;
-        p.circle_filled(c + vec2(0., 1.4), radius + 0.6, Color::from_black_alpha(14));
-        p.circle(
+        let c = self.view.hub();
+        let axes = self.hub_size();
+        let radius = axes.x;
+        if highlight {
+            super::mesh::ellipse_halo(p, c, axes, super::light_time(p));
+        }
+        for (dy, alpha) in [(4., 18), (2., 26)] {
+            p.add(egui::Shape::ellipse_filled(
+                c + vec2(0., dy),
+                axes + Vec2::splat(1.),
+                Color::from_black_alpha(alpha),
+            ));
+        }
+        p.add(egui::Shape::ellipse_filled(c, axes, paper));
+        p.add(egui::Shape::ellipse_stroke(
             c,
-            radius,
-            paper,
+            axes,
             Stroke::new(1., muted.gamma_multiply(0.18)),
-        );
-        let clip = Rect::from_center_size(c, vec2(1.84, 1.5) * radius);
+        ));
+        let clip = Rect::from_center_size(c, vec2(1.84, 1.68) * axes);
         let p = p.with_clip_rect(clip.intersect(p.clip_rect()));
         let t = ease((now - self.changed) as f32 / 0.145);
         let dir = if self.previous < self.selected {
@@ -300,11 +380,11 @@ impl Wheel {
             let angle = x * 0.34;
             let pivot = c + vec2(1.85 * x, 0.18 * x * x) * radius;
             let rot = Rot2::from_angle(angle);
-            let s = (radius / 92.).min(1.4);
+            let s = (axes.y / 80.).min(1.4);
             for (text, y, sz, width, col) in [
-                (top, -0.42, 24., 1.47, muted),
+                (top, -0.46, 21., 1.47, muted),
                 (main, 0., 32., 1.74, ink),
-                (detail, 0.39, 15., 1.5, muted),
+                (detail, 0.45, 15., 1.5, muted),
             ] {
                 if text.is_empty() {
                     continue;
@@ -321,7 +401,7 @@ impl Wheel {
                 if galley.size().x > width * radius {
                     galley = layout(sz * s * width * radius / galley.size().x);
                 }
-                let pos = pivot + rot * (vec2(0., y * radius) - galley.size() * 0.5);
+                let pos = pivot + rot * (vec2(0., y * axes.y) - galley.size() * 0.5);
                 p.add(TextShape::new(pos, galley, col).with_angle(angle));
             }
         };
@@ -335,6 +415,14 @@ impl Wheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn wheel(n: usize) -> Wheel {
+        Wheel::new(
+            egui::pos2(360., 300.),
+            168.,
+            94.,
+            (0..n).map(|i| (slice(i, n), Color::LIGHT_BLUE, 0)),
+        )
+    }
     fn slice(i: usize, n: usize) -> Slice {
         Slice {
             start: TAU * i as f32 / n as f32,
@@ -372,33 +460,76 @@ mod tests {
             }
         }
     }
+
     #[test]
-    fn interpolation_and_hit_testing_follow_the_visible_boundary() {
-        let mut wheel = Wheel::new(Pos2::ZERO, (0..2).map(|i| (slice(i, 2), Color::BLUE)));
-        let inside = Vec2::angled(0.7) * 140.;
-        wheel.update(0., 1., Some(inside));
-        wheel.update(0.08, 1., Some(inside));
-        let partial = wheel.parts[0].current.span();
-        wheel.update(0.21, 1., Some(inside));
-        assert!(partial > slice(0, 2).span() && partial < wheel.parts[0].current.span());
-        wheel.update(0.22, 1., Some(Vec2::angled(-0.2) * 140.));
-        assert_eq!(wheel.selected, Some(0));
-        wheel.update(0.23, 1., None);
-        wheel.update(0.44, 1., None);
-        assert_eq!(wheel.selected, None);
-        assert_eq!(wheel.parts[0].current.span(), slice(0, 2).span());
+    fn projected_faces_follow_rotation_and_pitch_limits() {
+        let mut wheel = wheel(8);
+        for shift in [vec2(0., 0.), vec2(510., 1000.), vec2(-163., -1000.)] {
+            wheel.view.drag(shift);
+            wheel.last_frame = None;
+            wheel.rebuild(1., 1., true, false);
+            assert!((21.99..48.01).contains(&wheel.view.pitch.to_degrees()));
+            assert!(wheel.over_hub(wheel.view.hub()));
+            for i in 0..8 {
+                let pt = wheel.anchor(i);
+                assert!(!wheel.over_hub(pt));
+                assert_eq!(wheel.batch.pick(&wheel.base_mesh, pt), Some(i));
+            }
+        }
     }
 
     #[test]
-    fn neither_the_gap_nor_an_unrevealed_slice_can_be_clicked() {
-        let mut wheel = Wheel::new(Pos2::ZERO, (0..2).map(|i| (slice(i, 2), Color::BLUE)));
-        assert_eq!(wheel.hit(Vec2::new(140., 0.), 1.), None);
-        let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            let p = ctx.debug_painter();
-            let at = Some(egui::pos2(0., -140.));
-            assert!(wheel.show(&p, at, 0., 0., false).is_none());
-            assert_eq!(wheel.show(&p, at, 0.5, 0.5, false), Some(1));
-        });
+    fn entrance_gap_shadow_and_hole_are_not_selectable_but_walls_are() {
+        let mut wheel = wheel(2);
+        wheel.rebuild(0., 0., false, true);
+        assert!(wheel.base_mesh.indices.is_empty());
+        // Turn the seam parallel to the projected walls. Across the sight
+        // line, a visible wall would legitimately fill the gap between caps.
+        wheel.view.turn = FRAC_PI_2;
+        wheel.rebuild(1., 1., false, true);
+        let pick = |v, z| wheel.batch.pick(&wheel.base_mesh, wheel.view.project(v, z));
+        assert_eq!(pick(Vec2::ZERO, 0.), None);
+        assert_eq!(pick(vec2(0., 130.), 0.), None);
+        let near = Vec2::angled(1.0);
+        assert_eq!(pick(near * 168., 0.), Some(0));
+        assert_eq!(pick(near * 176., -32. * wheel.view.unit), None);
+    }
+
+    #[test]
+    fn hover_grows_lifts_and_releases_the_current_face() {
+        let mut wheel = wheel(4);
+        wheel.rebuild(0., 1., true, false);
+        let start = wheel.parts[0].surface(wheel.view);
+        wheel.select(Some(0), 0.);
+        wheel.rebuild(0.06, 1., true, false);
+        let mid = wheel.parts[0].surface(wheel.view);
+        wheel.rebuild(0.21, 1., true, false);
+        let end = wheel.parts[0].surface(wheel.view);
+        assert!(start.1 < mid.1 && mid.1 < end.1);
+        assert!(start.0.outer < mid.0.outer && mid.0.outer < end.0.outer);
+        assert!(start.0.span < mid.0.span && mid.0.span < end.0.span);
+        assert_eq!(wheel.batch.pick(&wheel.base_mesh, wheel.anchor(0)), Some(0));
+        wheel.select(None, 0.25);
+        wheel.rebuild(0.5, 1., true, false);
+        assert_eq!(wheel.parts[0].surface(wheel.view).1, start.1);
+        assert_eq!(wheel.parts[0].current.span(), slice(0, 4).span());
+    }
+
+    #[test]
+    fn dense_and_full_rings_have_finite_indexed_geometry_and_reuse_storage() {
+        for n in [1, 2, 26, 100] {
+            let mut wheel = wheel(n);
+            for t in [0.1, 0.45, 1.] {
+                wheel.rebuild(1., t, false, false);
+                assert!(wheel.base_mesh.is_valid());
+                assert!(wheel.base_mesh.vertices.iter().all(|v| v.pos.is_finite()));
+            }
+            let vertices = wheel.base_mesh.vertices.as_ptr();
+            let indices = wheel.base_mesh.indices.as_ptr();
+            wheel.rebuild(2., 1., true, false);
+            assert_eq!(wheel.base_mesh.vertices.as_ptr(), vertices);
+            assert_eq!(wheel.base_mesh.indices.as_ptr(), indices);
+            assert!(wheel.base_mesh.bytes_used() < 260_000);
+        }
     }
 }
