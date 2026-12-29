@@ -15,7 +15,7 @@ fn main() {
         );
         res.set("ProductName", PRODUCT_NAME);
         res.set("InternalName", PRODUCT_NAME);
-        res.set("OriginalFilename", concat!(env!("CARGO_PKG_NAME"), ".exe"));
+        res.set("OriginalFilename", &format!("{PRODUCT_NAME}.exe"));
         res.set("LegalCopyright", "MIT");
         res.compile()
             .expect("Failed to embed the Windows icon and version information");

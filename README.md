@@ -1,19 +1,21 @@
-# Spicy 3D
+# Spicy
 
-This branch contains the **Windows x64 3D preview**. Build it with
-`./scripts/build-3d.ps1` in PowerShell, then open `dist/Spicy-3D.exe`.
-The [published flat version](https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe)
-can run alongside it.
+[**Download Spicy.exe for Windows x64**](https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe) · [Releases and checksums](https://github.com/vrazraz/Spicy/releases/latest)
 
-**Interactive sunburst visualizer for Windows disk space.** Written in Rust
-with `egui` + `glow`. Single portable `.exe` (~4 MB), zero install.
+Spicy shows which files and folders take up space on a Windows drive.
+Scan a disk or drop a folder onto the window, then explore the interactive
+3D sunburst chart. Spicy runs from a single portable executable.
 
-Scan a drive or folder and see exactly what's eating your space — every segment
-is clickable, zoomable, and removable.
+## Run
+
+Download `Spicy.exe` and double-click it. Windows may show a warning because
+the executable is unsigned. To verify your download, compare the output of
+`Get-FileHash .\Spicy.exe` with the SHA-256 digest in `Spicy.exe.sha256`
+from the same release.
 
 ## Highlights
 
-- **3D sunburst diagram** with up to 10 rings. Descendants inherit their
+- **Sunburst diagram** with up to 10 rings. Descendants inherit their
   parent folder's hue. Free disk space has a separate sector at the root.
 - **Whole NTFS drives** use a read-only MFT scanner when the volume is
   accessible. Two reusable buffers overlap reads with parallel record decoding.
@@ -22,18 +24,17 @@ is clickable, zoomable, and removable.
   records. Files below 4 KiB contribute to totals but have no individual entry.
 - **Search (Ctrl+F)** runs in the background over the stored names, cancels
   outdated queries and shows up to 500 results.
-- **Context menu** (right click): open in Explorer, copy path, move to Recycle
-  Bin (incremental tree update — no full rescan).
+- **Right-click a file or folder** to open it in Explorer, copy its path
+  or move it to the Recycle Bin. The chart updates without a full rescan.
 - **Drag & drop** any folder onto the window to scan it.
-- **Themes**: light / dark / system.
-- **i18n**: Russian and English (auto-detected).
+- **Light and dark themes** with an option to follow Windows.
+- **Russian and English** with automatic language detection.
 
 ## Drive picker and chart
 
 Drag horizontally to rotate either chart and vertically to adjust its tilt
 between 22° and 48°. A drag never opens a folder. Click a sector to explore it.
-Hover lifts the sector, expands it into available space and animates a
-highlight in colours matched to the sector around its upper edge.
+Hover to lift a sector and see a moving highlight matched to its color.
 
 Spicy opens with one sector per available fixed drive. Each sector shows
 the drive letter and, when space permits, the percentage used. Hover for
@@ -53,30 +54,7 @@ Press **Space** or click the center of the results chart to open the
 command menu. Move past the main ring to reveal additional actions.
 Click to select a command or press **Esc** to cancel.
 
-## Build
-
-```powershell
-./scripts/build-3d.ps1
-```
-
-The build uses the MSVC x64 target and copies the result to
-`dist/Spicy-3D.exe`, leaving `target/release/spicy.exe` intact.
-
-Optional heap profiling:
-
-```bash
-cargo build --release --target x86_64-pc-windows-msvc --features dhat-profile
-./target/x86_64-pc-windows-msvc/release/spicy.exe   # writes dhat-heap.json on exit
-```
-
-Open the output in [dhat viewer](https://nnethercote.github.io/dh_view/dh_view.html).
-
-## Run
-
-Double-click `dist/Spicy-3D.exe`. Windows may show a warning because the
-executable is unsigned. After the build, the EXE runs without installation.
-
-### Scanning a drive
+## Scanning a drive
 
 Use the floating **Run as administrator** button in the lower-right corner
 to restart via Windows UAC, then select a drive.
@@ -107,6 +85,29 @@ so results can change while other programs write files.
 See [benchmarking and PGO](docs/performance.md) for the CLI, the image test
 and a repeatable way to compare memory use and scan times.
 
+## Build
+
+With Rust and the MSVC x64 toolchain installed, run these commands in
+PowerShell from the repository root.
+
+```powershell
+./scripts/build.ps1
+./dist/Spicy.exe
+```
+
+The script also writes `dist/Spicy.exe.sha256`. To build directly with Cargo
+on Windows x64, run `cargo build --locked --release` and open
+`target/release/spicy.exe`.
+
+For optional heap profiling, build with the `dhat-profile` feature.
+
+```bash
+cargo build --release --features dhat-profile
+./target/release/spicy.exe   # writes dhat-heap.json on exit
+```
+
+Open the output in [dhat viewer](https://nnethercote.github.io/dh_view/dh_view.html).
+
 ## Tests
 
 ```bash
@@ -116,12 +117,19 @@ cargo test --locked --features bench
 The suite covers directory scans, NTFS records and fragmented layouts,
 malformed input, cancellation, search, deletion and headless UI frames.
 
+## Publishing a version
+
+Set the next stable package version in `Cargo.toml`. Run `cargo check` to
+refresh `Cargo.lock`, then commit both files and push to `main`.
+The [release workflow](.github/workflows/release.yml) tests and builds the
+Windows x64 app, creates the matching tag and publishes `Spicy.exe` and
+its SHA-256 checksum. Published versions are skipped.
+
 ## Rendering
 
-The disk uses the existing egui renderer. A shared mesh stores the projected
+Spicy uses Rust, `egui` and `glow`. A shared mesh stores the projected
 faces and the shadow. Picking tests the same triangles in reverse draw order.
-The hover outline animates independently of the cached geometry. The scanner,
-tree storage and MFT cache are shared with the flat version.
+The hover outline animates independently of the cached geometry.
 
 ## Project layout
 
@@ -143,6 +151,7 @@ src/
 └── ui/
     ├── app.rs         # SpicyApp (panels and state)
     ├── app/toolbar.rs # navigation, breadcrumbs, preferences and tooltips
+    ├── dial/          # drive picker, projected geometry and animation
     └── sunburst.rs    # mesh-baked sunburst with hit-testing
 ```
 

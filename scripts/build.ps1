@@ -1,4 +1,4 @@
-# Keep the ordinary target\release\spicy.exe and the 3D preview side by side.
+# Build the portable Windows x64 package with the same target as GitHub Actions.
 [CmdletBinding()]
 param()
 
@@ -8,10 +8,12 @@ try {
     $target = 'x86_64-pc-windows-msvc'
     $build = Join-Path $PWD 'target'
     cargo build --locked --release --target $target --target-dir $build
-    if ($LASTEXITCODE) { throw 'Spicy 3D build failed' }
+    if ($LASTEXITCODE) { throw 'Spicy build failed' }
     $dist = New-Item -ItemType Directory -Path 'dist' -Force
-    $exe = Join-Path $dist.FullName 'Spicy-3D.exe'
+    $exe = Join-Path $dist.FullName 'Spicy.exe'
     Copy-Item -LiteralPath (Join-Path $build "$target\release\spicy.exe") -Destination $exe
+    $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  Spicy.exe" | Set-Content -LiteralPath "$exe.sha256" -Encoding ascii
     Get-Item -LiteralPath $exe
 } finally {
     Pop-Location

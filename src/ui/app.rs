@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(crate) const PRODUCT_NAME: &str = concat!(env!("PRODUCT_NAME"), " 3D");
+pub(crate) const PRODUCT_NAME: &str = env!("PRODUCT_NAME");
 const TOOLTIP_DELAY: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
