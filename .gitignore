@@ -36,3 +36,6 @@ dhat-heap.*.json
 # Local builds / tooling
 /dist
 /out
+
+# Local product notes
+/prd.md

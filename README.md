@@ -1,5 +1,7 @@
 # Spicy
 
+[**Download Spicy.exe for Windows x64**](https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe) · [Releases and checksums](https://github.com/vrazraz/Spicy/releases/latest)
+
 **Interactive sunburst visualizer for Windows disk space.** Written in Rust
 with `egui` + `glow`. Single portable `.exe` (~4 MB), zero install.
 
@@ -47,7 +49,7 @@ Click to select a command or press **Esc** to cancel.
 ## Build
 
 ```bash
-cargo build --release
+cargo build --locked --release
 ```
 
 Binary: `target/release/spicy.exe`.
@@ -63,8 +65,10 @@ Open the output in [dhat viewer](https://nnethercote.github.io/dh_view/dh_view.h
 
 ## Run
 
-Just double-click `spicy.exe`. No installation. No registry writes. Configuration
-is ephemeral (session-only for now; persistence is on the roadmap).
+Download `Spicy.exe` and double-click it. No installation or Rust toolchain
+is required. Windows may show a warning because the executable is unsigned.
+To verify the download, compare the output of `Get-FileHash .\Spicy.exe`
+with the SHA-256 digest in `Spicy.exe.sha256` from the same release.
 
 ### Scanning a drive
 
@@ -106,6 +110,14 @@ cargo test --locked --features bench
 The suite covers directory scans, NTFS records and fragmented layouts,
 malformed input, cancellation, search, deletion and headless UI frames.
 
+## Publishing a version
+
+Set the package version in `Cargo.toml` to the next stable version, such as
+`0.1.1`. Run `cargo check` to refresh `Cargo.lock`, then commit both files
+and push to `main`. The [release workflow](.github/workflows/release.yml)
+tests and builds the Windows x64 app, creates the matching tag and publishes
+`Spicy.exe` and its SHA-256 checksum. Published versions are skipped.
+
 ## Project layout
 
 ```
@@ -130,8 +142,6 @@ src/
 ```
 
 ## Roadmap
-
-See [prd.md](prd.md) for the full spec. Major items still pending:
 
 - Settings persistence (theme, last scan, window size).
 - Code-signing for SmartScreen (see [docs/signing.md](docs/signing.md)).
