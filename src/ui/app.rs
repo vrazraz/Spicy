@@ -866,6 +866,13 @@ impl eframe::App for SpicyApp {
                                     .unwrap_or_default()
                             },
                         );
+                        if data
+                            .segments
+                            .iter()
+                            .any(|s| matches!(s.kind, SegmentKind::Regular))
+                        {
+                            context_menu_hint(ui, resp.response.rect, &palette);
+                        }
                         if resp.focus_clicked {
                             self.dial.open(now);
                             ctx.request_repaint();
@@ -992,6 +999,25 @@ impl eframe::App for SpicyApp {
                 }
             });
     }
+}
+
+fn context_menu_hint(ui: &egui::Ui, chart: egui::Rect, palette: &Palette) {
+    // Keep the hint out of the chart layout and its pointer handling.
+    let painter = ui.painter_at(chart);
+    let label = painter.text(
+        chart.right_top() + egui::vec2(-16., 22.),
+        egui::Align2::RIGHT_CENTER,
+        t("label.context_menu"),
+        egui::FontId::proportional(14.),
+        palette.text_muted,
+    );
+    painter.text(
+        label.left_center() - egui::vec2(6., 0.),
+        egui::Align2::RIGHT_CENTER,
+        egui_phosphor::regular::MOUSE_RIGHT_CLICK,
+        egui::FontId::proportional(21.),
+        palette.text_muted,
+    );
 }
 
 fn centered_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
