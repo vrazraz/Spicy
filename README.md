@@ -1,137 +1,125 @@
-# Spicy
+<h1 align="center">
+  <img src="assets/spicy.png" width="64" alt=""><br>
+  Spicy
+</h1>
 
-[**Download Spicy.exe for Windows x64**](https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe) · [Releases and checksums](https://github.com/vrazraz/Spicy/releases/latest)
+<p align="center">
+  Find large files and folders on an interactive 3D map of your drive.<br>
+  Spicy runs on Windows without installation.
+</p>
 
-Spicy shows which files and folders take up space on a Windows drive.
-Scan a disk or drop a folder onto the window, then explore the interactive
-3D sunburst chart. Spicy runs from a single portable executable.
+<p align="center">
+  <a href="https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe"><img src="docs/images/download.svg" width="308" alt="Download the latest Spicy.exe for Windows x64"></a>
+</p>
 
-## Run
+<p align="center">
+  <a href="https://github.com/vrazraz/Spicy/releases/latest">Release notes</a> &nbsp;·&nbsp;
+  <a href="https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe.sha256">SHA-256</a> &nbsp;·&nbsp;
+  <a href="README.ru.md">По-русски</a>
+</p>
 
-Download `Spicy.exe` and double-click it. Windows may show a warning because
-the executable is unsigned. To verify your download, compare the output of
-`Get-FileHash .\Spicy.exe` with the SHA-256 digest in `Spicy.exe.sha256`
-from the same release.
+<p align="center">
+  <a href="docs/images/spicy-light.png"><img src="docs/images/spicy-light.png" width="49%" alt="Light theme. The Studio folder uses 82.4 MB across nine top-level folders."></a>
+  <a href="docs/images/spicy-dark.png"><img src="docs/images/spicy-dark.png" width="49%" alt="Dark theme. Hovering over Textures shows 7.67 MB, or 9.3% of Studio."></a>
+</p>
 
-## Highlights
+<p align="center"><em>The Studio folder in light and dark mode. Click either screenshot to enlarge it.</em></p>
 
-- **Sunburst diagram** with up to 10 rings. Descendants inherit their
-  parent folder's hue. Free disk space has a separate sector at the root.
-- **Whole NTFS drives** use a read-only MFT scanner when the volume is
-  accessible. Two reusable buffers overlap reads with parallel record decoding.
-- **Folders and other drives** use parallel `FindFirstFileExW` enumeration.
-  Both scanners build the same flat tree with interned names and 12-byte file
-  records. Files below 4 KiB contribute to totals but have no individual entry.
-- **Search (Ctrl+F)** runs in the background over the stored names, cancels
-  outdated queries and shows up to 500 results.
-- **Right-click a file or folder** to open it in Explorer, copy its path
-  or move it to the Recycle Bin. The chart updates without a full rescan.
-- **Drag & drop** any folder onto the window to scan it.
-- **Light and dark themes** with an option to follow Windows.
-- **Russian and English** with automatic language detection.
+## Find what's taking up space
 
-## Drive picker and chart
+1. **Open [Spicy.exe](https://github.com/vrazraz/Spicy/releases/latest/download/Spicy.exe).** Pick a drive on the opening chart, click the folder icon or drop a folder onto the window.
+2. **Follow the widest sectors.** Each ring takes you one level deeper. Files and subfolders share their parent’s color. Hover to see the name, size and share of the total. Click a folder to explore it.
+3. **Inspect a file before removing it.** Right-click a file or folder to open it in Explorer, copy its path or move it to the Recycle Bin. Spicy updates the chart without rescanning the drive.
 
-Drag horizontally to rotate either chart and vertically to adjust its tilt
-between 22° and 48°. A drag never opens a folder. Click a sector to explore it.
-Hover to lift a sector and see a moving highlight matched to its color.
+In the example above, the purple **Textures** folder takes up **9.3%** of **Studio**. The sector expands on hover, but the percentage always reflects the original size.
 
-Spicy opens with one sector per available fixed drive. Each sector shows
-the drive letter and, when space permits, the percentage used. Hover for
-capacity details. Click a sector to scan that drive, or use the folder
-icon at the top right to scan a directory. The rotating ring shows scan progress.
+## Controls
 
-In the results, hover to expand a sector. The center shows the item's
-name, size and original percentage of the chart. Move away to restore
-the original proportions. Click the home icon to choose another disk.
-Press **Esc** before starting another scan to restore the last results.
+| Action | How |
+| --- | --- |
+| Rotate or tilt the chart | Drag sideways to rotate or up and down to tilt. |
+| Go up a level | Click **Back** or a folder in the path at the top. |
+| Search by name | Press <kbd>Ctrl</kbd> + <kbd>F</kbd> and type part of a file or folder name. |
+| Open the command menu | Press <kbd>Space</kbd> or click the center of the results chart. |
+| Choose another drive | Click **Home**. Press <kbd>Esc</kbd> before a new scan to restore the last results. |
+| Refresh or rescan | Click **Refresh**. Hold <kbd>Shift</kbd> while clicking to force a full scan. |
+| Change theme or language | Use the bottom-right controls for light, dark or system theme and English or Russian. |
 
-Home and Back sit to the left of the breadcrumb path. Refresh, Open folder
-and Search stay at the right edge while long paths scroll horizontally.
-The theme and language buttons sit beside the administrator control.
-Hover over an icon for its description and shortcut.
-Press **Space** or click the center of the results chart to open the
-command menu. Move past the main ring to reveal additional actions.
-Click to select a command or press **Esc** to cancel.
+## Scanning and file sizes
 
-## Scanning a drive
+Spicy can scan folders without administrator rights. For a whole NTFS drive, choose **Run as administrator**, approve the Windows prompt and select the drive. Spicy can then read the Master File Table (MFT) directly in read-only mode. If direct access is unavailable, it walks the folders instead. The status bar shows the method and elapsed time.
 
-Use the floating **Run as administrator** button in the lower-right corner
-to restart via Windows UAC, then select a drive.
-If you decline the prompt the existing window stays open. No elevation is
-requested automatically. Folders always use the normal scanner. If direct
-access fails, the drive scan switches to folder enumeration. The status bar
-shows the actual backend and elapsed time. Hover over the backend to see
-the fallback reason. Inaccessible directories contribute zero bytes.
+<details>
+<summary><strong>How to read the chart</strong></summary>
 
-**Refresh** can reuse decoded MFT records for the current drive in memory.
-The tree and refresh cache share file names. The cache keeps a compact
-record for each ordinary link and rereads changed groups on demand.
-With an existing NTFS change journal, Spicy rereads the affected groups of
-records and rebuilds the tree. Without a journal, it can reuse the records
-while Windows reports no changes under the drive root. Hold **Shift** when
-clicking **Refresh** to force a full scan. Closing Spicy discards the cache.
+- Each chart shows up to 10 rings. Select a folder to see deeper levels. The drive root includes a separate sector for free space reported by Windows.
+- The chart groups small entries under **Other**. Files smaller than 4 KiB count toward folder totals without a separate entry. Search runs in the background over stored names and returns up to 500 matches.
+- Spicy counts the logical length of the unnamed data stream at each path, including every hard link. Compression, sparse files, hard links and system data can make the total differ from physical disk usage.
+- The scanner skips reparse points, DOS aliases and NTFS metadata. Inaccessible directories contribute zero bytes. Files may change during a live scan.
 
-The optional **Verify MFT** checkbox runs both scans. It uses the directory
-result if the logical totals differ by more than 1%. This costs an additional
-full walk and temporarily holds two trees. Leave it off for speed measurements.
+</details>
 
-Spicy counts the logical length of the unnamed data stream at each path,
-including each hard link. It skips reparse points, DOS aliases and NTFS
-metadata. Physical allocation can differ due to compression, sparse files,
-hard links and system data. Free space comes from Windows. Scans are live,
-so results can change while other programs write files.
+<details>
+<summary><strong>Fast refresh and scan verification</strong></summary>
 
-See [benchmarking and PGO](docs/performance.md) for the CLI, the image test
-and a repeatable way to compare memory use and scan times.
+For direct NTFS scans, Spicy overlaps reads with parallel record decoding. Folder scans use parallel Win32 directory enumeration. Hover over the scan method in the status bar to see why a drive scan fell back to folder enumeration.
 
-## Build
+**Refresh** can reuse decoded MFT records for the current drive. If the NTFS change journal is available, Spicy rereads the affected groups of records and rebuilds the tree. Otherwise it can reuse records while Windows reports no changes under the drive root. Closing Spicy clears the cache.
 
-With Rust and the MSVC x64 toolchain installed, run these commands in
-PowerShell from the repository root.
+**Verify MFT** runs both scanners. If their logical totals differ by more than 1%, Spicy uses the folder scan. Verification temporarily stores both trees and adds a complete folder scan. Leave it off for speed measurements.
+
+</details>
+
+<details>
+<summary><strong>Verify a download</strong></summary>
+
+Windows may warn you because the executable is unsigned. Download `Spicy.exe.sha256` from the [same release](https://github.com/vrazraz/Spicy/releases/latest) as the executable. In the download folder, run this in PowerShell and compare the hash with the one in the checksum file.
+
+```powershell
+Get-FileHash .\Spicy.exe -Algorithm SHA256
+```
+
+</details>
+
+## Build from source
+
+With Rust and the MSVC x64 toolchain installed, run these commands in PowerShell from the repository root.
 
 ```powershell
 ./scripts/build.ps1
 ./dist/Spicy.exe
 ```
 
-The script also writes `dist/Spicy.exe.sha256`. To build directly with Cargo
-on Windows x64, run `cargo build --locked --release` and open
-`target/release/spicy.exe`.
+The script also writes `dist/Spicy.exe.sha256`. To build directly with Cargo on Windows x64, run `cargo build --locked --release` and open `target/release/spicy.exe`.
 
-For optional heap profiling, build with the `dhat-profile` feature.
+<details>
+<summary><strong>Tests, profiling and releases</strong></summary>
 
-```bash
-cargo build --release --features dhat-profile
-./target/release/spicy.exe   # writes dhat-heap.json on exit
-```
-
-Open the output in [dhat viewer](https://nnethercote.github.io/dh_view/dh_view.html).
-
-## Tests
-
-```bash
+```powershell
 cargo test --locked --features bench
 ```
 
-The suite covers directory scans, NTFS records and fragmented layouts,
-malformed input, cancellation, search, deletion and headless UI frames.
+The suite covers directory scans, NTFS records and fragmented layouts, malformed input, cancellation, search, deletion and headless UI frames.
 
-## Publishing a version
+For optional heap profiling, build with the `dhat-profile` feature and open the resulting `dhat-heap.json` in [dhat viewer](https://nnethercote.github.io/dh_view/dh_view.html).
 
-Set the next stable package version in `Cargo.toml`. Run `cargo check` to
-refresh `Cargo.lock`, then commit both files and push to `main`.
-The [release workflow](.github/workflows/release.yml) tests and builds the
-Windows x64 app, creates the matching tag and publishes `Spicy.exe` and
-its SHA-256 checksum. Published versions are skipped.
+```powershell
+cargo build --release --features dhat-profile
+./target/release/spicy.exe
+```
 
-## Rendering
+See [benchmarking and PGO](docs/performance.md) for the CLI, the image test and repeatable memory and timing comparisons.
 
-Spicy uses Rust, `egui` and `glow`. A shared mesh stores the projected
-faces and the shadow. Picking tests the same triangles in reverse draw order.
-The hover outline animates independently of the cached geometry.
+To publish a release, set the next stable package version in `Cargo.toml`. Run `cargo check` to refresh `Cargo.lock`, then commit both files and push to `main`. The [release workflow](.github/workflows/release.yml) tests and builds the Windows x64 app, creates the matching tag and publishes `Spicy.exe` and its SHA-256 checksum. Published versions are skipped.
 
-## Project layout
+</details>
+
+<details>
+<summary><strong>Project layout and rendering</strong></summary>
+
+Spicy uses Rust, `egui` and `glow`. A shared mesh stores the projected faces and the shadow. Picking tests the same triangles in reverse draw order. The hover outline animates independently of the cached geometry.
+
+Both scanners build the same flat tree with interned names and 12-byte file records. The tree and the MFT refresh cache share file names.
 
 ```
 src/
@@ -154,6 +142,8 @@ src/
     ├── dial/          # drive picker, projected geometry and animation
     └── sunburst.rs    # mesh-baked sunburst with hit-testing
 ```
+
+</details>
 
 ## Roadmap
 
