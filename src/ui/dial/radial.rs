@@ -56,14 +56,7 @@ impl Slice {
             start: map(self.start),
             end: map(self.end),
             inner: self.inner - if selected { w * 0.07 } else { 0. },
-            outer: self.outer
-                + if selected {
-                    w * HOVER_GAIN
-                } else if self.inner == focus.inner {
-                    -w * 0.045
-                } else {
-                    0.
-                },
+            outer: self.outer + if selected { w * HOVER_GAIN } else { 0. },
         }
     }
     fn mix(self, to: Self, k: f32) -> Self {
@@ -99,9 +92,9 @@ impl Part {
         let s = self.current;
         let r = 0.78 + 0.22 * self.reveal;
         let gap = (2.05 * view.unit).min(0.13 * s.span() * s.inner);
-        let corner = ((4.3 - 0.46 * self.level as f32).max(1.) * view.unit)
-            .min((s.span() * s.inner - 2. * gap) * 0.27)
-            .min(s.width() * 0.22);
+        let corner = ((5.6 - 0.56 * self.level as f32).max(1.35) * view.unit)
+            .min((s.span() * s.inner - 2. * gap) * 0.32)
+            .min(s.width() * 0.28);
         let wedge = Wedge {
             center: Pos2::ZERO,
             angle: s.angle() - view.turn - self.twist,
@@ -174,15 +167,7 @@ impl Wheel {
             hub_radius,
         }
     }
-    pub fn center(&self) -> Pos2 {
-        self.view.center
-    }
-    pub fn radius(&self) -> f32 {
-        self.view.unit * 285.
-    }
-    pub fn selected(&self) -> Option<usize> {
-        self.selected
-    }
+    #[cfg(test)]
     pub fn rest_anchor(&self, i: usize) -> Pos2 {
         let part = &self.parts[i];
         let s = part.base;
@@ -191,7 +176,8 @@ impl Wheel {
             (part.height - 30.) * self.view.unit,
         )
     }
-    pub fn anchor(&self, i: usize) -> Pos2 {
+    #[cfg(test)]
+    fn anchor(&self, i: usize) -> Pos2 {
         let (w, z) = self.parts[i].surface(self.view);
         self.view
             .project(Vec2::angled(w.angle) * ((w.inner + w.outer) * 0.5), z)
@@ -214,6 +200,30 @@ impl Wheel {
     pub fn over_hub(&self, point: Pos2) -> bool {
         ((point - self.view.hub()) / self.hub_size()).length_sq() <= 1.
     }
+    // The projected draw order reverses at the left and right tangents.
+    // Intersecting bands would appear to swap places there. Only consume
+    // part of the nearest gap, keeping room for the bevel and the AA edge.
+    fn expanded(&self, i: usize) -> Slice {
+        let focus = self.parts[i].base;
+        let mut raised = focus.focused(focus, true);
+        for part in &self.parts {
+            let other = part.base;
+            if other.end <= focus.start || other.start >= focus.end {
+                continue;
+            }
+            if other.inner >= focus.outer {
+                raised.outer = raised
+                    .outer
+                    .min(focus.outer + (other.inner - focus.outer) * 0.45);
+            }
+            if other.outer <= focus.inner {
+                raised.inner = raised
+                    .inner
+                    .max(focus.inner - (focus.inner - other.outer) * 0.45);
+            }
+        }
+        raised
+    }
     fn select(&mut self, hit: Option<usize>, now: f64) -> bool {
         if hit == self.selected {
             return false;
@@ -222,11 +232,15 @@ impl Wheel {
         self.selected = hit;
         self.changed = now;
         self.last_frame = None;
-        let focus = hit.map(|i| self.parts[i].base);
+        let focus = hit.map(|i| (self.parts[i].base, self.expanded(i)));
         for (i, part) in self.parts.iter_mut().enumerate() {
             part.from = part.current;
             part.from_light = part.light;
-            part.to = focus.map_or(part.base, |s| part.base.focused(s, Some(i) == hit));
+            part.to = match focus {
+                Some((_, raised)) if Some(i) == hit => raised,
+                Some((s, _)) => part.base.focused(s, false),
+                None => part.base,
+            };
         }
         true
     }
@@ -267,7 +281,6 @@ impl Wheel {
         progress: f32,
         initial: bool,
         dark: bool,
-        badges: impl FnOnce(&Self, Option<Pos2>) -> Option<usize>,
     ) -> Option<usize> {
         let now = p.ctx().input(|i| i.time);
         let drag = response.dragged_by(egui::PointerButton::Primary);
@@ -279,26 +292,19 @@ impl Wheel {
         let moving = self.rebuild(now, progress, dark, initial);
         p.add(egui::Shape::Mesh(self.base_mesh.clone()));
         let point = response.hover_pos().filter(|&v| !drag && !self.over_hub(v));
-        let badge = if drag || progress < 0.85 {
-            None
-        } else {
-            badges(self, point)
-        };
-        let hit = badge.or_else(|| {
-            point.and_then(|pt| {
-                // Stabilize hover on a moving edge, but always resolve an actual
-                // click against the visible faces, including right-click menus.
-                if self.last_point == point
-                    && self.selected.is_some()
-                    && progress >= 1.
-                    && !response.clicked()
-                    && !response.secondary_clicked()
-                {
-                    self.selected
-                } else {
-                    self.batch.pick(&self.base_mesh, pt)
-                }
-            })
+        let hit = point.and_then(|pt| {
+            // Stabilize hover on a moving edge, but always resolve an actual
+            // click against the visible faces, including right-click menus.
+            if self.last_point == point
+                && self.selected.is_some()
+                && progress >= 1.
+                && !response.clicked()
+                && !response.secondary_clicked()
+            {
+                self.selected
+            } else {
+                self.batch.pick(&self.base_mesh, pt)
+            }
         });
         self.last_point = point;
         if self.select(hit, now) {
@@ -313,7 +319,7 @@ impl Wheel {
             let light = part.light * part.reveal;
             if light > 0.001 {
                 let (w, z) = part.surface(self.view);
-                self.view.glow(&w, z, light, p);
+                self.view.glow(&w, z, part.color, light, p);
             }
         }
         hit
@@ -513,6 +519,85 @@ mod tests {
         wheel.rebuild(0.5, 1., true, false);
         assert_eq!(wheel.parts[0].surface(wheel.view).1, start.1);
         assert_eq!(wheel.parts[0].current.span(), slice(0, 4).span());
+    }
+
+    #[test]
+    fn hover_keeps_nested_faces_separate_across_the_left_and_right_tangents() {
+        let mut wheel = Wheel::new(
+            Pos2::ZERO,
+            205.,
+            94.,
+            (0..3).map(|level| {
+                let inner = 100. + level as f32 * 36.;
+                (
+                    Slice {
+                        start: -FRAC_PI_2,
+                        end: TAU - FRAC_PI_2,
+                        inner,
+                        outer: inner + 33.,
+                    },
+                    Color::GOLD,
+                    level,
+                )
+            }),
+        );
+        let mut now = 0.;
+        for drag in [Vec2::ZERO, vec2(6., 180.), vec2(-12., -310.)] {
+            wheel.view.drag(drag);
+            wheel.last_frame = None;
+            for selected in [0, 1, 2, 0] {
+                wheel.select(Some(selected), now);
+                for dt in [0.01, 0.05, 0.21] {
+                    wheel.rebuild(now + dt, 1., true, false);
+                    for pair in wheel.parts.windows(2) {
+                        assert!(pair[0].current.outer < pair[1].current.inner);
+                    }
+                    let (wedge, z) = wheel.parts[selected].surface(wheel.view);
+                    for angle in [-0.035, 0., 0.035] {
+                        for sign in [-1., 1.] {
+                            let point = wheel
+                                .view
+                                .project(Vec2::angled(angle) * (sign * (wedge.outer - 2.)), z);
+                            assert_eq!(wheel.batch.pick(&wheel.base_mesh, point), Some(selected));
+                        }
+                    }
+                }
+                now += 0.3;
+            }
+        }
+    }
+
+    #[test]
+    fn switching_targets_mid_animation_never_crosses_a_band_or_shrinks_a_sibling() {
+        let mut wheel = Wheel::new(
+            Pos2::ZERO,
+            231.,
+            94.,
+            (0..6).map(|i| {
+                let inner = 100. + (i / 2) as f32 * 44.;
+                (
+                    Slice {
+                        inner,
+                        outer: inner + 43.,
+                        ..slice(i % 2, 2)
+                    },
+                    Color::GOLD,
+                    i / 2,
+                )
+            }),
+        );
+        for (step, id) in [0, 2, 4, 1, 3, 5, 0].into_iter().enumerate() {
+            let now = step as f64 * 0.04;
+            wheel.select(Some(id), now);
+            wheel.rebuild(now + 0.04, 1., false, false);
+            for i in 0..4 {
+                assert!(wheel.parts[i].current.outer < wheel.parts[i + 2].current.inner);
+            }
+            let sibling = &wheel.parts[id ^ 1];
+            assert_eq!(sibling.to.width(), sibling.base.width());
+        }
+        // No band on the outside of the last level, so keep the full expansion.
+        assert_eq!(wheel.expanded(4).outer, 231. + 43. * HOVER_GAIN);
     }
 
     #[test]

@@ -50,10 +50,10 @@ impl View {
     pub fn hub(self) -> Pos2 {
         self.project(Vec2::ZERO, 38. * self.unit)
     }
-    pub fn glow(self, w: &Wedge, z: f32, light: f32, p: &egui::Painter) {
+    pub fn glow(self, w: &Wedge, z: f32, color: Color, light: f32, p: &egui::Painter) {
         let scale = ((w.outer - w.inner) / 52.).clamp(0.45, 1.32);
-        let mut m = w.mesh(
-            None,
+        let mut m = w.segment_glow(
+            color,
             light,
             crate::ui::dial::light_time(p),
             scale,
@@ -119,11 +119,34 @@ fn quad(m: &mut Mesh, a: u32, b: u32, c: u32, d: u32) {
     m.add_triangle(c, b, d);
 }
 
-fn edge(m: &mut Mesh, a: u32, b: u32) {
-    // Top bevel, vertical wall and the antialiased silhouette.
-    for k in 0..STRIDE - 1 {
-        quad(m, a + k, b + k, a + k + 1, b + k + 1);
+fn edge(m: &mut Mesh, a: u32, b: u32, right: Vec2) {
+    quad(m, a, b, a + 1, b + 1);
+    // The contour is clockwise in screen coordinates. Cull a whole wall
+    // by its winding; collapsing just one endpoint cuts a triangular notch
+    // where the projected arc turns from the far to the near side.
+    let rim = |i: u32| m.vertices[(i + 1) as usize].pos;
+    let front = (rim(a) - rim(b)).dot(right) > 0.;
+    if front {
+        quad(m, a + 1, b + 1, a + 2, b + 2);
     }
+    let row = if front { 2 } else { 1 };
+    let fringe = |m: &mut Mesh, i: u32| {
+        // Only the silhouettes need two transparent endpoints. Keep the
+        // usual four vertices per point everywhere else.
+        let aa = m.vertices[(i + 3) as usize].pos;
+        let here = m.vertices[(i + row) as usize].pos;
+        let other = m.vertices[(i + 3 - row) as usize].pos;
+        if aa.distance_sq(here) <= aa.distance_sq(other) {
+            return i + 3;
+        }
+        let end = m.vertices.len() as u32;
+        m.colored_vertex(aa + (here - other), Color::TRANSPARENT);
+        quad(m, i + row, i + 3 - row, end, i + 3);
+        end
+    };
+    let aa = fringe(m, a);
+    let bb = fringe(m, b);
+    quad(m, a + row, b + row, aa, bb);
 }
 
 // Project the current silhouette onto the table. Bin arcs by angle and soften
@@ -204,20 +227,14 @@ impl Batch {
                     if facing { wall } else { 0.79 + 0.35 * diffuse },
                     0.095 * stripe + 0.024 * diffuse,
                 );
-                let foot = if facing { base } else { rim };
                 mesh.colored_vertex(cap, surface);
                 mesh.colored_vertex(rim, lip);
-                mesh.colored_vertex(
-                    foot,
-                    if facing {
-                        mat.shade(wall * 0.49, 0.032 * stripe)
-                    } else {
-                        lip
-                    },
-                );
-                mesh.colored_vertex(foot + normal * 0.88, Color::TRANSPARENT);
+                mesh.colored_vertex(base, mat.shade(wall * 0.49, 0.032 * stripe));
+                let silhouette = if facing { base } else { rim };
+                mesh.colored_vertex(silhouette + normal * 0.88, Color::TRANSPARENT);
                 bounds.extend_with(cap);
-                bounds.extend_with(foot);
+                bounds.extend_with(rim);
+                bounds.extend_with(base);
             }
             // Outline produced with Detail::Chart has one step per straight side.
             let count = contour.outer_count - 1;
@@ -247,20 +264,21 @@ impl Batch {
         }
         self.strips
             .sort_unstable_by(|a, b| a.layer.cmp(&b.layer).then_with(|| a.y.total_cmp(&b.y)));
-        mesh.reserve_triangles(mesh.vertices.len() * 7 / STRIDE as usize);
+        let right = view.roll * Vec2::X;
+        mesh.reserve_triangles(mesh.vertices.len() * 6 / STRIDE as usize);
         for s in &mut self.strips {
             let outer = |i| s.first + i * STRIDE;
             let inner = |i| outer(s.mirror - i);
             s.indices.start = mesh.indices.len();
             if s.start == 0 {
-                edge(mesh, inner(0), outer(0));
+                edge(mesh, inner(0), outer(0), right);
             }
             for i in s.start..s.end {
-                edge(mesh, outer(i), outer(i + 1));
-                edge(mesh, inner(i + 1), inner(i));
+                edge(mesh, outer(i), outer(i + 1), right);
+                edge(mesh, inner(i + 1), inner(i), right);
             }
             if s.end == s.mirror / 2 {
-                edge(mesh, outer(s.end), inner(s.end));
+                edge(mesh, outer(s.end), inner(s.end), right);
             }
             for i in s.start..s.end {
                 quad(mesh, outer(i), outer(i + 1), inner(i), inner(i + 1));

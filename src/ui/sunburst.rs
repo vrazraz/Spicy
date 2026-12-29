@@ -1,4 +1,3 @@
-mod callouts;
 use super::dial::{
     self,
     radial::{available_radius, Slice, Wheel, HOVER_GAIN},
@@ -200,7 +199,6 @@ pub fn show(
         transition_progress.unwrap_or(1.),
         false,
         dark,
-        |wheel, pt| callouts::show(&p, rect, data, wheel, &describe, pt, dark),
     );
     let hub = !response.dragged() && point.is_some_and(|v| b.wheel.over_hub(v));
     if hub {
@@ -434,53 +432,6 @@ fn hsl_to_color32(h: f32, s: f32, l: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn badges_select_only_their_visible_root_items() {
-        let ctx = egui::Context::default();
-        let mut fonts = egui::FontDefinitions::default();
-        dial::install(&mut fonts);
-        ctx.set_fonts(fonts);
-        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 740.));
-        let data = SunburstData {
-            segments: (0..4)
-                .map(|i| SegmentMeta {
-                    path: NodePath::root().push(i),
-                    level: 1,
-                    start: i as f32 * TAU / 4.,
-                    end: (i + 1) as f32 * TAU / 4.,
-                    color: Color32::LIGHT_RED,
-                    kind: SegmentKind::Regular,
-                })
-                .collect(),
-            root_name: "root".into(),
-            root_size: 4096,
-        };
-        let wheel = bake(&data, rect).wheel;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(rect),
-                ..Default::default()
-            },
-            |ctx| {
-                let p = ctx.debug_painter();
-                let describe = |_: &NodePath| ("Folder".to_string(), 1024);
-                for (side, i) in [(1., 0), (-1., 2)] {
-                    let pt = rect.center()
-                        + Vec2::new(0.68 * wheel.radius() + 24., -0.79 * wheel.radius()) * side;
-                    assert_eq!(
-                        callouts::show(&p, rect, &data, &wheel, &describe, Some(pt), true),
-                        Some(i)
-                    );
-                    let narrow = Rect::from_center_size(rect.center(), Vec2::splat(390.));
-                    assert_eq!(
-                        callouts::show(&p, narrow, &data, &wheel, &describe, Some(pt), false),
-                        None
-                    );
-                }
-            },
-        );
-    }
 
     #[test]
     fn chart_hub_fits_above_an_expanded_search_panel() {

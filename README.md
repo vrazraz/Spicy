@@ -31,9 +31,9 @@ is clickable, zoomable, and removable.
 ## Drive picker and chart
 
 Drag horizontally to rotate either chart and vertically to adjust its tilt
-between 22° and 48°. A drag never opens a folder. Click a sector or its
-callout to explore it. Hover lifts and expands the sector, with a moving
-highlight around its upper edge.
+between 22° and 48°. A drag never opens a folder. Click a sector to explore it.
+Hover lifts the sector, expands it into available space and animates a
+highlight in colours matched to the sector around its upper edge.
 
 Spicy opens with one sector per available fixed drive. Each sector shows
 the drive letter and, when space permits, the percentage used. Hover for

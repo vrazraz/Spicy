@@ -1,6 +1,8 @@
 //! Rounded dial sectors. The fill, hairline and soft light share one perimeter
 //! so that the highlights follow the corners even as the sector stretches.
+mod gradient;
 use egui::{Color32, Mesh, Painter, Pos2, Vec2};
+use gradient::{Gradient, UI};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub(in crate::ui) struct Wedge {
@@ -149,19 +151,32 @@ impl Wedge {
             return;
         }
         let pixel = painter.ctx().pixels_per_point().recip();
-        let mesh = self.mesh(Some((fill, edge)), glow, time, scale, pixel);
+        let mesh = self.mesh(Some((fill, edge)), glow, time, scale, pixel, &UI);
         if !mesh.indices.is_empty() {
             painter.add(mesh);
         }
     }
 
-    pub(super) fn mesh(
+    pub(super) fn segment_glow(
+        &self,
+        color: Color32,
+        light: f32,
+        time: f32,
+        scale: f32,
+        pixel: f32,
+    ) -> Mesh {
+        let gradient = Gradient::for_segment(color);
+        self.mesh(None, light, time, scale, pixel, &gradient)
+    }
+
+    fn mesh(
         &self,
         surface: Option<(Color32, Color32)>,
         glow: f32,
         time: f32,
         scale: f32,
         pixel: f32,
+        gradient: &Gradient,
     ) -> Mesh {
         let mut mesh = Mesh::default();
         let Some(c) = self.contour(Detail::Highlight) else {
@@ -199,7 +214,7 @@ impl Wedge {
             };
             let mut vertex = |d: f32, color| mesh.colored_vertex(p + normal * d, color);
             if lit {
-                let (color, weight) = spark(distance / length, time);
+                let (color, weight) = gradient.sample(distance / length, time);
                 let strength = weight * glow.min(1.);
                 let shine = color.gamma_multiply(opacity);
                 let depth = (8. * scale).min(c.corner * 0.85);
@@ -246,32 +261,6 @@ pub(super) fn ribbon(mesh: &mut Mesh, first: usize, count: usize, stride: usize)
     }
 }
 
-/// Two moving highlights, fading between mint, white and violet.
-/// Parameterize by arc length so the light never stalls on a corner.
-fn spark(progress: f32, time: f32) -> (Color32, f32) {
-    const STOPS: [(Color32, f32); 13] = [
-        (Color32::from_rgb(9, 215, 186), 0.96),
-        (Color32::from_rgb(97, 246, 220), 0.91),
-        (Color32::from_rgb(232, 253, 255), 0.76),
-        (Color32::from_rgb(195, 154, 255), 0.95),
-        (Color32::from_rgb(154, 92, 255), 1.),
-        (Color32::from_rgb(133, 73, 252), 0.57),
-        (Color32::from_rgb(157, 102, 255), 0.08),
-        (Color32::from_rgb(173, 180, 255), 0.05),
-        (Color32::from_rgb(133, 242, 228), 0.33),
-        (Color32::from_rgb(9, 215, 186), 0.96),
-        (Color32::from_rgb(65, 232, 204), 0.43),
-        (Color32::from_rgb(154, 255, 238), 0.15),
-        (Color32::from_rgb(9, 215, 186), 0.96),
-    ];
-    let t = (progress * 2. - time * 0.31).rem_euclid(1.) * 12.;
-    let i = (t as usize).min(STOPS.len() - 2);
-    let (a, wa) = STOPS[i];
-    let (b, wb) = STOPS[i + 1];
-    let f = t - i as f32;
-    (a.lerp_to_gamma(b, f), wa + (wb - wa) * f)
-}
-
 pub(super) fn halo(painter: &Painter, center: Pos2, radius: f32, glow: f32, time: f32, scale: f32) {
     let rect = egui::Rect::from_center_size(center, Vec2::splat(2. * radius));
     capsule_halo(painter, rect, glow, time, scale);
@@ -314,7 +303,7 @@ fn halo_mesh(painter: &Painter, rect: egui::Rect, glow: f32, time: f32, scale: f
         // Phase zero is the rightmost point. Use actual path length for
         // continuous motion where the semicircles meet the straight edges.
         let progress = (distance - arc * 0.5) / perimeter;
-        let (color, weight) = spark(progress - 0.095, time);
+        let (color, weight) = UI.sample(progress - 0.095, time);
         let origin = center + Vec2::new(x, 0.);
         for (d, alpha) in rings {
             mesh.colored_vertex(
@@ -365,7 +354,7 @@ mod tests {
                 assert!((d.angle() - w.angle).abs() <= span * 0.5 + 0.0001);
                 assert!((v.n.length() - 1.).abs() < 0.001);
             }
-            let mesh = w.mesh(Some((Color32::BLACK, Color32::GRAY)), 1., 2.5, 1., 1.);
+            let mesh = w.mesh(Some((Color32::BLACK, Color32::GRAY)), 1., 2.5, 1., 1., &UI);
             assert!(mesh.is_valid() && !mesh.indices.is_empty());
             assert!(mesh.vertices.iter().all(|v| v.pos.is_finite()));
         }
@@ -381,7 +370,7 @@ mod tests {
         let last = outline.points[outline.outer_count - 1];
         assert!(first.p.distance(w.center) < w.outer - 10.);
         assert!(last.p.distance(w.center) < w.outer - 10.);
-        let mesh = w.mesh(Some((Color32::WHITE, Color32::GRAY)), 0., 0., 1., 1.);
+        let mesh = w.mesh(Some((Color32::WHITE, Color32::GRAY)), 0., 0., 1., 1., &UI);
         for tri in mesh.indices.chunks_exact(3) {
             let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize].pos);
             assert!(w.center.distance(a + (b - a) / 3. + (c - a) / 3.) > w.inner - 1.4);
@@ -391,7 +380,7 @@ mod tests {
     #[test]
     fn glow_only_fades_to_transparent_without_covering_the_sector_center() {
         let w = wedge(1.52, 96.);
-        let mesh = w.mesh(None, 1., 2.5, 1., 1.);
+        let mesh = w.segment_glow(Color32::LIGHT_RED, 1., 2.5, 1., 1.);
         assert!(mesh.is_valid() && !mesh.indices.is_empty());
         let count = w.contour(Detail::Highlight).unwrap().points.len();
         let stride = mesh.vertices.len() / count;

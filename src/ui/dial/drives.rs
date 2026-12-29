@@ -251,7 +251,7 @@ impl Picker {
         let age = (now - state.opened) as f32;
         let wheel = &mut state.wheel;
         let hover = response.hover_pos();
-        let selected = wheel.show(&p, &response, (age / 1.29).min(1.), true, dark, |_, _| None);
+        let selected = wheel.show(&p, &response, (age / 1.29).min(1.), true, dark);
         for (i, disk) in disks.iter().enumerate() {
             let (slice, amount, project) = wheel.face(i);
             let text = if dark && selected == Some(i) {
