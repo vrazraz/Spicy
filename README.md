@@ -1,4 +1,4 @@
-# Spaci
+# Spicy
 
 **Interactive sunburst visualizer for Windows disk space.** Written in Rust
 with `egui` + `glow`. Single portable `.exe` (~4 MB), zero install.
@@ -18,14 +18,31 @@ is clickable, zoomable, and removable.
   records. Files below 4 KiB contribute to totals but have no individual entry.
 - **Search (Ctrl+F)** runs in the background over the stored names, cancels
   outdated queries and shows up to 500 results.
-- **Filters** by file category (video / audio / image / document / code /
-  archive / executable / other) and minimum size. Non-matching files dim
-  instead of disappearing.
 - **Context menu** (right click): open in Explorer, copy path, move to Recycle
   Bin (incremental tree update — no full rescan).
 - **Drag & drop** any folder onto the window to scan it.
 - **Themes**: light / dark / system.
 - **i18n**: Russian and English (auto-detected).
+
+## Drive picker and chart
+
+Spicy opens with one sector per available fixed drive. Each sector shows
+the drive letter and, when space permits, the percentage used. Hover for
+capacity details. Click a sector to scan that drive, or use the folder
+icon at the top right to scan a directory. The rotating ring shows scan progress.
+
+In the results, hover to expand a sector. The center shows the item's
+name, size and original percentage of the chart. Move away to restore
+the original proportions. Click the home icon to choose another disk.
+Press **Esc** before starting another scan to restore the last results.
+
+Home and Back sit to the left of the breadcrumb path. Refresh, Open folder
+and Search stay at the right edge while long paths scroll horizontally.
+The theme and language buttons sit beside the administrator control.
+Hover over an icon for its description and shortcut.
+Press **Space** or click the center of the results chart to open the
+command menu. Move past the main ring to reveal additional actions.
+Click to select a command or press **Esc** to cancel.
 
 ## Build
 
@@ -33,25 +50,26 @@ is clickable, zoomable, and removable.
 cargo build --release
 ```
 
-Binary: `target/release/spaci.exe`.
+Binary: `target/release/spicy.exe`.
 
 Optional heap profiling:
 
 ```bash
 cargo build --release --features dhat-profile
-./target/release/spaci.exe   # writes dhat-heap.json on exit
+./target/release/spicy.exe   # writes dhat-heap.json on exit
 ```
 
 Open the output in [dhat viewer](https://nnethercote.github.io/dh_view/dh_view.html).
 
 ## Run
 
-Just double-click `spaci.exe`. No installation. No registry writes. Configuration
+Just double-click `spicy.exe`. No installation. No registry writes. Configuration
 is ephemeral (session-only for now; persistence is on the roadmap).
 
 ### Scanning a drive
 
-Use **MFT · Run as admin** to restart via Windows UAC, then select a drive.
+Use the floating **Run as administrator** button in the lower-right corner
+to restart via Windows UAC, then select a drive.
 If you decline the prompt the existing window stays open. No elevation is
 requested automatically. Folders always use the normal scanner. If direct
 access fails, the drive scan switches to folder enumeration. The status bar
@@ -61,16 +79,16 @@ the fallback reason. Inaccessible directories contribute zero bytes.
 **Refresh** can reuse decoded MFT records for the current drive in memory.
 The tree and refresh cache share file names. The cache keeps a compact
 record for each ordinary link and rereads changed groups on demand.
-With an existing NTFS change journal, Spaci rereads the affected groups of
+With an existing NTFS change journal, Spicy rereads the affected groups of
 records and rebuilds the tree. Without a journal, it can reuse the records
 while Windows reports no changes under the drive root. Hold **Shift** when
-clicking **Refresh** to force a full scan. Closing Spaci discards the cache.
+clicking **Refresh** to force a full scan. Closing Spicy discards the cache.
 
 The optional **Verify MFT** checkbox runs both scans. It uses the directory
 result if the logical totals differ by more than 1%. This costs an additional
 full walk and temporarily holds two trees. Leave it off for speed measurements.
 
-Spaci counts the logical length of the unnamed data stream at each path,
+Spicy counts the logical length of the unnamed data stream at each path,
 including each hard link. It skips reparse points, DOS aliases and NTFS
 metadata. Physical allocation can differ due to compression, sparse files,
 hard links and system data. Free space comes from Windows. Scans are live,
@@ -106,7 +124,8 @@ src/
 │   └── walker.rs      # parallel directory enumeration
 ├── theme.rs           # palette and theme mode
 └── ui/
-    ├── app.rs         # SpaciApp (toolbar, panels, state)
+    ├── app.rs         # SpicyApp (panels and state)
+    ├── app/toolbar.rs # navigation, breadcrumbs, preferences and tooltips
     └── sunburst.rs    # mesh-baked sunburst with hit-testing
 ```
 
@@ -116,7 +135,6 @@ See [prd.md](prd.md) for the full spec. Major items still pending:
 
 - Settings persistence (theme, last scan, window size).
 - Code-signing for SmartScreen (see [docs/signing.md](docs/signing.md)).
-- Module split of `app.rs` into `toolbar`, `breadcrumbs`, `disks_panel`, etc.
 
 ## License
 

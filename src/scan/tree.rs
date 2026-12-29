@@ -58,7 +58,7 @@ pub struct FsTree {
     pub files: Vec<FlatFile>,
     /// Flat list of children, packed by parent. Each dir stores a range.
     pub children: Vec<ChildRef>,
-    /// Display string for the scan root (e.g. "C:\\" or "E:\\github\\Spaci").
+    /// Display string for the scan root (e.g. "C:\\" or "E:\\github\\Spicy").
     pub display_root: String,
 }
 
@@ -180,7 +180,6 @@ impl<'a> ResolvedNode<'a> {
         }
     }
 
-    #[cfg(test)]
     pub fn name_id(&self) -> NameId {
         match self {
             ResolvedNode::Dir(_, d) => d.name,

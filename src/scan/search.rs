@@ -1,6 +1,14 @@
 use super::*;
 pub const LIMIT: usize = 500;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    #[default]
+    All,
+    Files,
+    Folders,
+}
+
 pub struct Hit {
     pub path: NodePath,
     pub name: String,
@@ -9,6 +17,10 @@ pub struct Hit {
 }
 
 pub fn find(tree: &FsTree, query: &str, cancel: &AtomicBool) -> Vec<Hit> {
+    find_in(tree, query, cancel, Scope::All)
+}
+
+pub fn find_in(tree: &FsTree, query: &str, cancel: &AtomicBool, scope: Scope) -> Vec<Hit> {
     let q = query.trim().to_lowercase();
     let mut hits = Vec::new();
     if q.is_empty() {
@@ -41,7 +53,12 @@ pub fn find(tree: &FsTree, query: &str, cancel: &AtomicBool) -> Vec<Hit> {
                 (tree.name(f.name), f.size(), None)
             }
         };
-        if name_matches(name, &q) {
+        let include = match scope {
+            Scope::All => true,
+            Scope::Files => sub.is_none(),
+            Scope::Folders => sub.is_some(),
+        };
+        if include && name_matches(name, &q) {
             let mut path = Vec::with_capacity(steps.len() + 1);
             path.extend_from_slice(&steps);
             path.push(step);

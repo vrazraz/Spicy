@@ -413,9 +413,9 @@ fn cancelled_image_does_not_finish() {
 }
 
 #[test]
-#[ignore = "set SPACI_TEST_IMAGE to ntfs-0.4.0/testdata/testfs1"]
+#[ignore = "set SPICY_TEST_IMAGE to ntfs-0.4.0/testdata/testfs1"]
 fn mkntfs_volume() {
-    let mut source = std::fs::File::open(std::env::var_os("SPACI_TEST_IMAGE").unwrap()).unwrap();
+    let mut source = std::fs::File::open(std::env::var_os("SPICY_TEST_IMAGE").unwrap()).unwrap();
     let t = mft::image(&mut source, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
     assert_eq!(
         (t.root().file_count, t.root().dir_count, t.root().size),

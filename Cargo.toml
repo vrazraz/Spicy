@@ -1,10 +1,10 @@
 [package]
-name = "spaci"
+name = "spicy"
 version = "0.1.0"
 edition = "2021"
 description = "Disk space visualizer for Windows (sunburst)"
 license = "MIT"
-repository = "https://github.com/razrazmv/Spaci"
+repository = "https://github.com/vrazraz/Spicy"
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }

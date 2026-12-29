@@ -1,4 +1,4 @@
-# Code-signing the Spaci Windows build
+# Code-signing the Spicy Windows build
 
 Unsigned `.exe` files trigger Microsoft SmartScreen warnings on first launch
 ("Windows protected your PC"). Signing with an Authenticode-compatible
@@ -18,20 +18,20 @@ certificate removes this barrier once the cert accumulates enough reputation
 
 ```powershell
 signtool sign `
-  /f C:\path\to\spaci-signing.pfx `
+  /f C:\path\to\spicy-signing.pfx `
   /p <password-or-use-/csp-if-token> `
   /fd sha256 `
   /tr http://timestamp.sectigo.com `
   /td sha256 `
-  /d "Spaci — disk space visualizer" `
-  /du https://github.com/razrazmv/Spaci `
-  target\release\spaci.exe
+  /d "Spicy — disk space visualizer" `
+  /du ((git remote get-url origin) -replace '\.git$', '') `
+  target\release\spicy.exe
 ```
 
 Verify:
 
 ```powershell
-signtool verify /pa /v target\release\spaci.exe
+signtool verify /pa /v target\release\spicy.exe
 ```
 
 ## Automated signing in CI
@@ -51,7 +51,7 @@ release workflow:
       /fd sha256 `
       /tr http://timestamp.sectigo.com `
       /td sha256 `
-      target/release/spaci.exe
+      target/release/spicy.exe
     Remove-Item cert.pfx
 ```
 
@@ -66,7 +66,7 @@ signtool sign `
   /tr "http://timestamp.acs.microsoft.com" /td SHA256 `
   /dlib "C:\Program Files\TrustedSigning\Azure.CodeSigning.Dlib.dll" `
   /dmdf "signing-metadata.json" `
-  target\release\spaci.exe
+  target\release\spicy.exe
 ```
 
 ## Don't strip the PDB before signing

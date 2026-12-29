@@ -1,0 +1,11 @@
+# Spicy logo
+
+The [transparent master PNG](spicy-source.png) was created with the built-in OpenAI imagegen tool. The flame and the pepper leave an S-shaped opening between them.
+
+The [128 px PNG](spicy.png) supplies the window and toolbar icons. The [ICO](favicon.ico) contains 16, 20, 24, 32, 40, 48, 64, 96, 128 and 256 px frames for Windows and favicon use. Both runtime assets are embedded in the executable.
+
+## Final imagegen prompt
+
+Redesign this icon from scratch into a highly reduced, distinctive graphic brand mark for Spicy, a contemporary desktop app. The old image is a reference ONLY for the idea of a chili pepper with fire. Completely change its drawing style and geometry. Aim for the precision and restraint of a beautifully art-directed Swiss identity, like a bold abstract sportswear logo or a master typographer's custom glyph.
+One centered square compact, slightly diagonal silhouette. Two absolutely flat, perfectly solid graphic shapes separated by a clean, substantial curved cutout of transparent negative space that subtly reads as the letter S. The lower right shape is a bold scarlet-red chili pepper, rounded at the right shoulder with a very short thick curved red stem curling to the upper right, tapering dramatically into a long sharp upturned tip at bottom left. The upper left shape is a single sculpted vermilion-orange flame with one elegant tall swept point and only one short secondary lick. They interlock like two halves of one stamp. Use a few incredibly smooth, confident Bézier curves, a decisive rhythm of sharp terminals and rounded forms, and generous space in the S-shaped slash. Ensure the abstract chili and fire still read instantly at tiny size. Use exactly two solid inks, bright scarlet #FA302F and orange #FF761D.
+STRICTLY FLAT TWO DIMENSIONAL VECTOR ART. No gradients. No 3D. No shine. No highlights. No green, yellow, white, or black ink. No seeds, sparks, layers, noise or texture. No shadow, bevel, outline, border, badge, background tile or effects of any kind. No stock emoji aesthetic, no illustration, no cartoon. No lettering or text, only the symbol. The logo should fill 88% of a square. All surrounding area and cutouts are genuinely transparent.

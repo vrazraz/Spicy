@@ -1,23 +1,25 @@
+mod toolbar;
+
+use super::dial::{self, drives::Picker, Action, Dial};
 use crate::disks::{list_fixed_disks, Disk};
 use crate::i18n::{self, format_count, format_size, t, Lang};
 use crate::ops::file_ops;
+use crate::ops::folders;
 #[cfg(test)]
 use crate::scan::search::name_matches;
 use crate::scan::{
     search::{self, Hit as SearchHit, LIMIT as SEARCH_MAX_RESULTS},
-    spawn_scan, Backend, ChildRef, DirId, FsTree, NodePath, ResolvedNode, ScanEvent, Session,
-    ROOT_DIR,
+    spawn_scan, Backend, DirId, FsTree, NodePath, ResolvedNode, ScanEvent, Session,
 };
-use crate::theme::{self, blend, Palette, ThemeMode};
-use crate::ui::sunburst::{
-    self, BakedSunburst, FilterCategory, FilterState, HoverInfo, SegmentKind, SunburstData,
-};
+use crate::theme::{self, Palette, ThemeMode};
+use crate::ui::sunburst::{self, BakedSunburst, HoverInfo, SegmentKind, SunburstData};
 use crossbeam_channel::Receiver;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(crate) const PRODUCT_NAME: &str = env!("PRODUCT_NAME");
 const TOOLTIP_DELAY: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
@@ -62,10 +64,15 @@ fn hover_key(h: &HoverInfo) -> HoverKey {
     }
 }
 
-pub struct SpaciApp {
+pub struct SpicyApp {
+    logo: egui::TextureHandle,
     disks: Vec<Disk>,
     state: State,
     theme_mode: ThemeMode,
+    dial: Dial,
+    picker: Picker,
+    search_scope: search::Scope,
+    search_after_scan: Option<search::Scope>,
 
     // Active scan plumbing
     rx: Option<Receiver<ScanEvent>>,
@@ -85,9 +92,9 @@ pub struct SpaciApp {
     current: NodePath, // navigation within the tree
     history: Vec<NodePath>,
 
-    // Sunburst cache — rebuilt only when current view or filter changes
+    // Reuse the sunburst until the path or scan data changes.
     sunburst_cache: Option<SunburstData>,
-    sunburst_key: Option<(Vec<u32>, u64, FilterState)>,
+    sunburst_key: Option<(Vec<u32>, u64)>,
     sunburst_baked: Option<BakedSunburst>,
 
     // Tooltip delay tracking
@@ -102,10 +109,6 @@ pub struct SpaciApp {
     search_query: String,
     search_results: Vec<SearchHit>,
     search_dirty: bool,
-
-    // Filters
-    filters_open: bool,
-    filter: FilterState,
 
     // Level-change animation
     nav_anim_start: Option<Instant>,
@@ -122,11 +125,12 @@ enum State {
     Viewing,
 }
 
-impl SpaciApp {
+impl SpicyApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // Install Phosphor icon font (thin, linear, minimalist) alongside default fonts.
         let mut fonts = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+        dial::install(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
 
         // Slightly larger default text for readability; disable egui tween animations
@@ -138,10 +142,25 @@ impl SpaciApp {
         style.animation_time = 0.0;
         cc.egui_ctx.set_style(style);
 
+        // Cache the top-left logo at multiple scales for high DPI.
+        let icon = super::app_icon();
+        let logo = cc.egui_ctx.load_texture(
+            PRODUCT_NAME,
+            egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            ),
+            egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+        );
         Self {
+            logo,
             disks: list_fixed_disks(),
             state: State::Idle,
             theme_mode: ThemeMode::System,
+            dial: Dial::default(),
+            picker: Picker::default(),
+            search_scope: search::Scope::All,
+            search_after_scan: None,
             rx: None,
             cancel: None,
             session: Session::default(),
@@ -166,8 +185,6 @@ impl SpaciApp {
             search_query: String::new(),
             search_results: Vec::new(),
             search_dirty: false,
-            filters_open: false,
-            filter: FilterState::default(),
             nav_anim_start: None,
             progress_files: 0,
             progress_bytes: 0,
@@ -189,8 +206,11 @@ impl SpaciApp {
             return;
         };
         let total_used = tree.total_size();
-        let key = (self.current.steps.clone(), total_used, self.filter);
-        if self.sunburst_key.as_ref() == Some(&key) {
+        if self
+            .sunburst_key
+            .as_ref()
+            .is_some_and(|(path, total)| *total == total_used && *path == self.current.steps)
+        {
             return;
         }
         let at_root = self.current.steps.is_empty();
@@ -208,23 +228,21 @@ impl SpaciApp {
             _ => None,
         };
         if let Some(dir_id) = view_dir {
-            self.sunburst_cache = Some(sunburst::build_sunburst(
-                &tree,
-                dir_id,
-                free_bytes,
-                &self.filter,
-            ));
-            self.sunburst_key = Some(key);
-            // Segments changed (filter, dive, back, etc.) — the baked mesh holds
-            // old vertex colors, so discard it so show() re-bakes on next frame.
+            self.sunburst_cache = Some(sunburst::build_sunburst(&tree, dir_id, free_bytes));
+            self.sunburst_key = Some((self.current.steps.clone(), total_used));
             self.sunburst_baked = None;
-            // Kick off a level-change crossfade whenever the cache is rebuilt.
+            // Reveal each new level without modifying the baked vertices.
             self.nav_anim_start = Some(Instant::now());
         }
     }
 
     fn start_scan(&mut self, path: PathBuf) {
         self.cancel_scan();
+        self.dial = Dial::default();
+        self.picker = Picker::default();
+        self.ctx.request_repaint();
+        self.search_after_scan = None;
+        self.search_scope = search::Scope::All;
         self.search_task = None;
         self.search_open = false;
         self.search_dirty = false;
@@ -304,6 +322,10 @@ impl SpaciApp {
                     self.current = NodePath::root();
                     self.history.clear();
                     self.state = State::Viewing;
+                    if let Some(scope) = self.search_after_scan.take() {
+                        self.search_scope = scope;
+                        self.search_open = true;
+                    }
                     self.rx = None;
                     self.cancel = None;
                 }
@@ -332,16 +354,6 @@ impl SpaciApp {
         }
     }
 
-    fn dive(&mut self, path: NodePath) {
-        if let Some(tree) = &self.tree {
-            if path.resolve(tree).is_some() {
-                self.history.push(self.current.clone());
-                self.current = path;
-                self.invalidate_sunburst();
-            }
-        }
-    }
-
     fn current_resolved(&self) -> Option<ResolvedNode<'_>> {
         let tree = self.tree.as_ref()?;
         self.current.resolve(tree)
@@ -349,15 +361,15 @@ impl SpaciApp {
 
     fn update_window_title(&self, ctx: &egui::Context) {
         let title = match self.state {
-            State::Idle => "Spaci".to_string(),
-            State::Scanning => format!("Spaci — {} {}", t("label.scanning"), self.scan_root_prefix),
-            State::Viewing => {
-                if self.scan_root_prefix.is_empty() {
-                    "Spaci".to_string()
-                } else {
-                    format!("Spaci — {}", self.scan_root_prefix)
-                }
+            State::Scanning => format!(
+                "{PRODUCT_NAME} — {} {}",
+                t("label.scanning"),
+                self.scan_root_prefix
+            ),
+            State::Viewing if !self.scan_root_prefix.is_empty() => {
+                format!("{PRODUCT_NAME} — {}", self.scan_root_prefix)
             }
+            _ => PRODUCT_NAME.to_owned(),
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
@@ -385,9 +397,13 @@ impl SpaciApp {
                 rx,
             });
             let query = self.search_query.clone();
+            let scope = self.search_scope;
             let ctx = self.ctx.clone();
             rayon::spawn(move || {
-                let hits = search::find(&tree, &query, &cancel);
+                let hits = match scope {
+                    search::Scope::All => search::find(&tree, &query, &cancel),
+                    _ => search::find_in(&tree, &query, &cancel, scope),
+                };
                 drop(tree);
                 if tx.send(hits).is_ok() {
                     ctx.request_repaint()
@@ -402,12 +418,12 @@ impl SpaciApp {
         }
     }
 
-    fn navigate_to_hit(&mut self, path: NodePath) {
-        let Some(tree) = self.tree.clone() else {
+    fn dive(&mut self, path: NodePath) {
+        let Some(tree) = self.tree.as_ref() else {
             return;
         };
-        // If the hit resolves to a dir, dive into it. If to a file, dive into its parent dir.
-        let target_path = match path.resolve(&tree) {
+        // Chart segments and search results both navigate to directories.
+        let target_path = match path.resolve(tree) {
             Some(ResolvedNode::Dir(_, _)) => path,
             Some(ResolvedNode::File(_)) => path.pop().unwrap_or_else(NodePath::root),
             None => return,
@@ -453,6 +469,54 @@ impl SpaciApp {
         self.invalidate_sunburst();
     }
 
+    fn choose_drive(&mut self) {
+        self.state = State::Idle;
+        self.dial = Dial::default();
+        self.picker = Picker::default();
+        self.disks = list_fixed_disks();
+        self.scan_error = None;
+        self.ctx.request_repaint();
+    }
+
+    fn run_dial(&mut self, action: Action) -> Result<(), String> {
+        match action {
+            Action::Drives => self.choose_drive(),
+            Action::Pick => {
+                if let Some(path) = folders::pick()? {
+                    self.start_scan(path);
+                }
+            }
+            Action::Place(place) => self.start_scan(folders::known(place)?),
+            Action::Temp => self.start_scan(std::env::temp_dir()),
+            Action::Theme(mode) => self.theme_mode = mode,
+            Action::Language(lang) => i18n::set_lang(lang.unwrap_or_else(Lang::auto_detect)),
+            Action::Search(scope) => {
+                if matches!(self.state, State::Viewing) {
+                    self.search_open = true;
+                    self.search_scope = scope;
+                    self.search_dirty = true;
+                } else if let Some(path) = folders::pick()? {
+                    self.start_scan(path);
+                    self.search_after_scan = Some(scope);
+                }
+            }
+            Action::Refresh(full) => {
+                if full {
+                    self.session = Session::default();
+                }
+                self.start_scan(PathBuf::from(&self.scan_root_prefix));
+            }
+            Action::Root => {
+                if !self.current.steps.is_empty() {
+                    self.dive(NodePath::root());
+                }
+            }
+            Action::Back => self.go_back(),
+        }
+        self.ctx.request_repaint();
+        Ok(())
+    }
+
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if dropped.is_empty() {
@@ -477,7 +541,7 @@ impl SpaciApp {
     }
 }
 
-impl eframe::App for SpaciApp {
+impl eframe::App for SpicyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let palette = theme::apply(ctx, self.theme_mode);
         self.pump_scan_events();
@@ -485,19 +549,49 @@ impl eframe::App for SpaciApp {
         self.handle_dropped_files(ctx);
 
         // Keyboard shortcuts
-        let (esc, back, toggle_search) = ctx.input(|i| {
+        let (mut esc, back, toggle_search) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::Escape),
                 i.key_pressed(egui::Key::Backspace),
                 i.modifiers.ctrl && i.key_pressed(egui::Key::F),
             )
         });
-        if toggle_search && matches!(self.state, State::Viewing) {
-            self.search_open = !self.search_open;
-            if !self.search_open {
-                self.search_query.clear();
-                self.search_results.clear();
+        let now = ctx.input(|i| i.time);
+        let space = ctx.input(|i| {
+            i.modifiers.is_none()
+                && i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+        });
+        if (space && !ctx.wants_keyboard_input()) && !matches!(self.state, State::Scanning) {
+            if self.dial.visible() {
+                self.dial.dismiss(now);
+            } else {
+                self.dial.open(now);
             }
+        }
+        if esc && self.dial.visible() {
+            self.dial.dismiss(now);
+            esc = false;
+        } else if esc && matches!(self.state, State::Idle) {
+            if self.tree.is_some() {
+                self.state = State::Viewing;
+            }
+            esc = false;
+        } else if esc && matches!(self.state, State::Scanning) {
+            self.cancel_scan();
+            esc = false;
+        }
+        if toggle_search && matches!(self.state, State::Viewing) && !self.dial.visible() {
+            self.toggle_search();
         }
         if esc {
             if self.search_open {
@@ -507,119 +601,17 @@ impl eframe::App for SpaciApp {
             } else if matches!(self.state, State::Viewing) {
                 self.go_back();
             }
-        } else if back && matches!(self.state, State::Viewing) && !self.search_open {
+        } else if back
+            && matches!(self.state, State::Viewing)
+            && !self.search_open
+            && !self.dial.visible()
+        {
             self.go_back();
         }
 
-        // Top toolbar
-        egui::TopBottomPanel::top("toolbar")
-            .frame(
-                egui::Frame::NONE
-                    .fill(palette.bg)
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(t("app.title"))
-                            .color(palette.text)
-                            .size(16.0)
-                            .strong(),
-                    );
-                    ui.add_space(10.0);
-                    ui.add(egui::Separator::default().vertical().spacing(8.0));
-                    ui.add_space(6.0);
-
-                    let can_back = matches!(self.state, State::Viewing)
-                        && (!self.history.is_empty() || !self.current.steps.is_empty());
-                    let back_resp = ui
-                        .add_enabled(
-                            can_back,
-                            egui::Button::new(
-                                egui::RichText::new(egui_phosphor::regular::ARROW_LEFT).size(18.0),
-                            ),
-                        )
-                        .on_hover_text(t("btn.back"));
-                    if back_resp.clicked() {
-                        self.go_back();
-                    }
-
-                    if matches!(self.state, State::Viewing) {
-                        let refresh_resp = ui
-                            .button(
-                                egui::RichText::new(egui_phosphor::regular::ARROW_CLOCKWISE)
-                                    .size(18.0),
-                            )
-                            .on_hover_text(t("btn.refresh"));
-                        if refresh_resp.clicked() {
-                            if ctx.input(|i| i.modifiers.shift) {
-                                self.session = Session::default();
-                            }
-                            let root = PathBuf::from(&self.scan_root_prefix);
-                            self.start_scan(root);
-                        }
-                        let search_resp = ui
-                            .button(
-                                egui::RichText::new(egui_phosphor::regular::MAGNIFYING_GLASS)
-                                    .size(18.0),
-                            )
-                            .on_hover_text(t("btn.search"));
-                        if search_resp.clicked() {
-                            self.search_open = !self.search_open;
-                            if !self.search_open {
-                                self.search_query.clear();
-                                self.search_results.clear();
-                            }
-                        }
-                        let funnel_color = if self.filter.is_active() {
-                            palette.accent
-                        } else {
-                            palette.text
-                        };
-                        let filter_resp = ui
-                            .button(
-                                egui::RichText::new(egui_phosphor::regular::FUNNEL)
-                                    .size(18.0)
-                                    .color(funnel_color),
-                            )
-                            .on_hover_text(t("btn.filters"));
-                        if filter_resp.clicked() {
-                            self.filters_open = !self.filters_open;
-                        }
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Theme toggle (Phosphor icons: sun / moon / half-circle)
-                        let icon = match self.theme_mode {
-                            ThemeMode::Light => egui_phosphor::regular::SUN,
-                            ThemeMode::Dark => egui_phosphor::regular::MOON,
-                            ThemeMode::System => egui_phosphor::regular::CIRCLE_HALF,
-                        };
-                        let resp = ui.button(egui::RichText::new(icon).size(18.0));
-                        if resp.clicked() {
-                            self.theme_mode = match self.theme_mode {
-                                ThemeMode::System => ThemeMode::Light,
-                                ThemeMode::Light => ThemeMode::Dark,
-                                ThemeMode::Dark => ThemeMode::System,
-                            };
-                        }
-                        // Language toggle
-                        let lang_label = match i18n::current() {
-                            Lang::Ru => "RU",
-                            Lang::En => "EN",
-                        };
-                        if ui.button(lang_label).clicked() {
-                            i18n::set_lang(match i18n::current() {
-                                Lang::Ru => Lang::En,
-                                Lang::En => Lang::Ru,
-                            });
-                        }
-                    });
-                });
-            });
-
-        // Search input row (Ctrl+F toggles). Sits just below the toolbar.
-        if matches!(self.state, State::Viewing) && self.search_open {
+        self.navigation_bar(ctx, &palette);
+        // Search input row (Ctrl+F toggles).
+        if matches!(self.state, State::Viewing) && self.search_open && !self.dial.visible() {
             egui::TopBottomPanel::top("search_bar")
                 .frame(
                     egui::Frame::NONE
@@ -633,6 +625,17 @@ impl eframe::App for SpaciApp {
                                 .size(16.0)
                                 .color(palette.text_muted),
                         );
+                        if self.search_scope != search::Scope::All {
+                            let scope = if self.search_scope == search::Scope::Files {
+                                t("scope.files")
+                            } else {
+                                t("scope.folders")
+                            };
+                            if ui.small_button(format!("{scope} ×")).clicked() {
+                                self.search_scope = search::Scope::All;
+                                self.search_dirty = true;
+                            }
+                        }
                         let resp = ui.add_sized(
                             [ui.available_width() - 80.0, 24.0],
                             egui::TextEdit::singleline(&mut self.search_query)
@@ -643,7 +646,7 @@ impl eframe::App for SpaciApp {
                             self.search_dirty = true;
                         }
                         if ui
-                            .small_button(egui_phosphor::regular::X)
+                            .button(egui::RichText::new(egui_phosphor::regular::X).size(20.))
                             .on_hover_text(t("btn.close"))
                             .clicked()
                         {
@@ -664,6 +667,7 @@ impl eframe::App for SpaciApp {
         // Search results row — visible when we have hits.
         if matches!(self.state, State::Viewing)
             && self.search_open
+            && !self.dial.visible()
             && !self.search_results.is_empty()
         {
             let max_h = (ctx.screen_rect().height() * 0.35).clamp(120.0, 340.0);
@@ -724,314 +728,60 @@ impl eframe::App for SpaciApp {
                     );
                 });
             if let Some(path) = goto {
-                self.navigate_to_hit(path);
+                self.dive(path);
             }
         }
 
-        // Filters panel — sits under toolbar; when search is open, it appears under search.
-        if matches!(self.state, State::Viewing) && self.filters_open {
-            egui::TopBottomPanel::top("filters")
-                .frame(
-                    egui::Frame::NONE
-                        .fill(palette.surface)
-                        .inner_margin(egui::Margin::symmetric(14, 10)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(t("filter.type"))
-                                .color(palette.text_muted)
-                                .size(12.0),
-                        );
-                        for (cat, label_key) in [
-                            (FilterCategory::All, "filter.cat.all"),
-                            (FilterCategory::Video, "filter.cat.video"),
-                            (FilterCategory::Audio, "filter.cat.audio"),
-                            (FilterCategory::Image, "filter.cat.image"),
-                            (FilterCategory::Document, "filter.cat.document"),
-                            (FilterCategory::Code, "filter.cat.code"),
-                            (FilterCategory::Archive, "filter.cat.archive"),
-                            (FilterCategory::Executable, "filter.cat.executable"),
-                            (FilterCategory::Other, "filter.cat.other"),
-                        ] {
-                            if ui
-                                .selectable_label(self.filter.category == cat, t(label_key))
-                                .clicked()
-                            {
-                                self.filter.category = cat;
-                            }
-                        }
-
-                        ui.add_space(16.0);
-                        ui.label(
-                            egui::RichText::new(t("filter.min_size"))
-                                .color(palette.text_muted)
-                                .size(12.0),
-                        );
-                        let buckets: [(u64, &str); 6] = [
-                            (0, "—"),
-                            (1024 * 1024, "1 МБ"),
-                            (10 * 1024 * 1024, "10 МБ"),
-                            (100 * 1024 * 1024, "100 МБ"),
-                            (1024 * 1024 * 1024, "1 ГБ"),
-                            (10 * 1024 * 1024 * 1024, "10 ГБ"),
-                        ];
-                        for (bytes, label) in buckets {
-                            if ui
-                                .selectable_label(self.filter.min_size_bytes == bytes, label)
-                                .clicked()
-                            {
-                                self.filter.min_size_bytes = bytes;
-                            }
-                        }
-
-                        ui.add_space(16.0);
-                        if ui.button(t("filter.reset")).clicked() {
-                            self.filter = FilterState::default();
-                        }
-                    });
-                });
-        }
-
-        // Breadcrumbs row — only while viewing a scan.
-        if matches!(self.state, State::Viewing) {
-            egui::TopBottomPanel::top("breadcrumbs")
+        // Scan status and errors only. The picker and loader have their own captions.
+        if matches!(self.state, State::Viewing) || self.scan_error.is_some() {
+            egui::TopBottomPanel::bottom("status")
                 .frame(
                     egui::Frame::NONE
                         .fill(palette.bg)
-                        .inner_margin(egui::Margin::symmetric(14, 6)),
+                        .inner_margin(egui::Margin::symmetric(12, 6)),
                 )
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        let mut crumb_click: Option<usize> = None;
-                        if let Some(tree) = &self.tree {
-                            let root_is_current = self.current.steps.is_empty();
-                            let root_rich = egui::RichText::new(&self.scan_root_prefix).color(
-                                if root_is_current {
-                                    palette.text
-                                } else {
-                                    palette.text_muted
-                                },
-                            );
-                            let root_resp =
-                                ui.add(egui::Label::new(root_rich).sense(egui::Sense::click()));
-                            if root_resp.clicked() && !root_is_current {
-                                crumb_click = Some(usize::MAX); // sentinel: go to root
-                            }
-                            let steps = self.current.steps.clone();
-                            let mut dir_id: DirId = ROOT_DIR;
-                            for (depth, step) in steps.iter().copied().enumerate() {
-                                let dir = &tree.dirs[dir_id as usize];
-                                let slot = dir.children_start + step;
-                                if slot >= dir.children_end {
-                                    break;
-                                }
-                                let child = tree.children[slot as usize];
-                                let (name, next_dir): (&str, Option<DirId>) = match child {
-                                    ChildRef::Subdir(s) => {
-                                        (tree.name(tree.dirs[s as usize].name), Some(s))
-                                    }
-                                    ChildRef::File(f) => {
-                                        (tree.name(tree.files[f as usize].name), None)
-                                    }
+                    if let Some(e) = &self.scan_error {
+                        ui.colored_label(egui::Color32::from_rgb(218, 80, 70), e);
+                    }
+                    ui.horizontal(|ui| match self.state {
+                        State::Idle | State::Scanning => {}
+                        State::Viewing => {
+                            if let Some((backend, elapsed, reason)) = &self.scan_info {
+                                let name = match backend {
+                                    Backend::Walk => t("label.walk"),
+                                    Backend::Mft => "NTFS MFT",
+                                    Backend::Usn => "MFT + USN",
+                                    Backend::Unchanged => t("label.unchanged"),
                                 };
-                                ui.label(egui::RichText::new(" › ").color(palette.text_muted));
-                                let is_last = depth == steps.len() - 1;
-                                let rich = egui::RichText::new(name).color(if is_last {
-                                    palette.text
-                                } else {
-                                    palette.text_muted
-                                });
-                                let resp =
-                                    ui.add(egui::Label::new(rich).sense(egui::Sense::click()));
-                                if resp.clicked() {
-                                    crumb_click = Some(depth);
-                                }
-                                match next_dir {
-                                    Some(d) => dir_id = d,
-                                    None => break,
+                                let response = ui.label(
+                                    egui::RichText::new(format!(
+                                        "{name} · {:.3} s",
+                                        elapsed.as_secs_f64()
+                                    ))
+                                    .color(palette.accent),
+                                );
+                                if let Some(reason) = reason {
+                                    response.on_hover_text(format!("MFT · {reason}"));
                                 }
                             }
-                        }
-                        if let Some(depth) = crumb_click {
-                            let new_path = if depth == usize::MAX {
-                                NodePath::root()
-                            } else {
-                                NodePath {
-                                    steps: self.current.steps[..=depth].to_vec(),
-                                }
-                            };
-                            self.history.push(self.current.clone());
-                            self.current = new_path;
-                            self.invalidate_sunburst();
+                            if let Some(ResolvedNode::Dir(_, d)) = self.current_resolved() {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}: {} • {}: {}",
+                                        t("label.files"),
+                                        format_count(d.file_count as u64),
+                                        t("label.dirs"),
+                                        format_count(d.dir_count as u64),
+                                    ))
+                                    .color(palette.text_muted),
+                                );
+                            }
                         }
                     });
                 });
         }
-
-        // Left: disks panel
-        egui::SidePanel::left("disks")
-            .resizable(false)
-            .default_width(180.0)
-            .frame(
-                egui::Frame::NONE
-                    .fill(palette.surface)
-                    .inner_margin(egui::Margin::same(12)),
-            )
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new(t("label.disks"))
-                        .color(palette.text_muted)
-                        .size(12.0),
-                );
-                ui.add_space(6.0);
-                #[cfg(windows)]
-                if !self.elevated && !matches!(self.state, State::Scanning) {
-                    if ui
-                        .small_button(t("btn.mft"))
-                        .on_hover_text(t("btn.restart_admin"))
-                        .clicked()
-                    {
-                        match file_ops::restart_admin() {
-                            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                            Err(e) => self.scan_error = Some(e),
-                        }
-                    }
-                    ui.add_space(6.0);
-                }
-                if self.elevated && !matches!(self.state, State::Scanning) {
-                    ui.checkbox(&mut self.verify_mft, t("btn.verify"))
-                        .on_hover_text(t("label.verify"));
-                    ui.add_space(6.0);
-                }
-                let disks = self.disks.clone();
-                for d in &disks {
-                    let is_selected = !self.scan_root_prefix.is_empty()
-                        && self
-                            .scan_root_prefix
-                            .trim_end_matches('\\')
-                            .eq_ignore_ascii_case(d.root.trim_end_matches('\\'));
-                    let label = format!(
-                        "{}:  {} / {}",
-                        d.letter,
-                        format_size(d.used_bytes()),
-                        format_size(d.total_bytes)
-                    );
-                    let (fill, stroke_color, text_color) = if is_selected {
-                        (
-                            blend(palette.surface, palette.accent, 0.14),
-                            palette.accent,
-                            palette.text,
-                        )
-                    } else {
-                        (palette.surface, palette.divider, palette.text)
-                    };
-                    let resp = ui.add(
-                        egui::Button::new(egui::RichText::new(label).color(text_color))
-                            .fill(fill)
-                            .stroke(egui::Stroke::new(
-                                if is_selected { 1.5 } else { 1.0 },
-                                stroke_color,
-                            ))
-                            .min_size(egui::vec2(150.0, 32.0)),
-                    );
-                    if resp.clicked() {
-                        self.start_scan(PathBuf::from(&d.root));
-                    }
-                    // Used-bar at the bottom edge of the button
-                    let rect = resp.rect;
-                    let used_frac = if d.total_bytes > 0 {
-                        d.used_bytes() as f32 / d.total_bytes as f32
-                    } else {
-                        0.0
-                    };
-                    let bar_rect = egui::Rect::from_min_size(
-                        rect.left_bottom() - egui::vec2(0.0, 4.0),
-                        egui::vec2(rect.width() * used_frac, 3.0),
-                    );
-                    ui.painter().rect_filled(bar_rect, 1.0, palette.accent);
-                    ui.add_space(6.0);
-                }
-            });
-
-        // Bottom status bar
-        egui::TopBottomPanel::bottom("status")
-            .frame(
-                egui::Frame::NONE
-                    .fill(palette.bg)
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
-            )
-            .show(ctx, |ui| {
-                if let Some(e) = &self.scan_error {
-                    ui.colored_label(egui::Color32::from_rgb(218, 80, 70), e);
-                }
-                ui.horizontal(|ui| match self.state {
-                    State::Idle => {
-                        ui.label(egui::RichText::new(t("label.no_scan")).color(palette.text_muted));
-                    }
-                    State::Scanning => {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{}: {}",
-                                t("label.scanning"),
-                                if self.progress_current.is_empty() {
-                                    "…".to_string()
-                                } else {
-                                    truncate_middle(&self.progress_current, 80)
-                                }
-                            ))
-                            .color(palette.text_muted),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(t("btn.cancel")).clicked() {
-                                self.cancel_scan();
-                            }
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} {} • {}",
-                                    format_count(self.progress_files),
-                                    t("label.files").to_lowercase(),
-                                    format_size(self.progress_bytes)
-                                ))
-                                .color(palette.text_muted),
-                            );
-                        });
-                    }
-                    State::Viewing => {
-                        if let Some((backend, elapsed, reason)) = &self.scan_info {
-                            let name = match backend {
-                                Backend::Walk => t("label.walk"),
-                                Backend::Mft => "NTFS MFT",
-                                Backend::Usn => "MFT + USN",
-                                Backend::Unchanged => t("label.unchanged"),
-                            };
-                            let response = ui.label(
-                                egui::RichText::new(format!(
-                                    "{name} · {:.3} s",
-                                    elapsed.as_secs_f64()
-                                ))
-                                .color(palette.accent),
-                            );
-                            if let Some(reason) = reason {
-                                response.on_hover_text(format!("MFT · {reason}"));
-                            }
-                        }
-                        if let Some(ResolvedNode::Dir(_, d)) = self.current_resolved() {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{}: {} • {}: {}",
-                                    t("label.files"),
-                                    format_count(d.file_count as u64),
-                                    t("label.dirs"),
-                                    format_count(d.dir_count as u64),
-                                ))
-                                .color(palette.text_muted),
-                            );
-                        }
-                    }
-                });
-            });
-
+        let controls = self.lower_tools(ctx, &palette);
         // Central area
         egui::CentralPanel::default()
             .frame(
@@ -1040,20 +790,33 @@ impl eframe::App for SpaciApp {
                     .inner_margin(egui::Margin::same(4)),
             )
             .show(ctx, |ui| {
-                match self.state {
-                    State::Idle => {
-                        centered_hint(ui, &palette, t("label.no_scan"));
+                match (&self.state, self.dial.visible()) {
+                    (State::Idle, false) => {
+                        if let Some(index) = self.picker.show(ui, &self.disks) {
+                            self.start_scan(PathBuf::from(&self.disks[index].root));
+                        }
                     }
-                    State::Scanning => {
-                        draw_scanning(
+                    (State::Idle | State::Viewing, true) => {
+                        let menu = dial::Menu {
+                            viewing: matches!(self.state, State::Viewing),
+                            lang: i18n::current(),
+                        };
+                        if let Some(action) = self.dial.show(ui, &menu, ui.visuals().dark_mode) {
+                            if let Err(e) = self.run_dial(action) {
+                                self.scan_error = Some(e);
+                            }
+                        }
+                    }
+                    (State::Scanning, _) => {
+                        dial::loader::show(
                             ui,
-                            &palette,
+                            &self.scan_root_prefix,
                             self.progress_files,
                             self.progress_bytes,
                             &self.progress_current,
                         );
                     }
-                    State::Viewing => {
+                    (State::Viewing, false) => {
                         self.ensure_sunburst_cache();
                         let Some(data) = self.sunburst_cache.as_ref() else {
                             centered_hint(ui, &palette, t("label.no_scan"));
@@ -1062,7 +825,7 @@ impl eframe::App for SpaciApp {
                         let Some(tree) = self.tree.clone() else {
                             return;
                         };
-                        const NAV_ANIM_MS: u64 = 220;
+                        const NAV_ANIM_MS: u64 = 420;
                         let transition_progress = self.nav_anim_start.map(|t| {
                             (t.elapsed().as_secs_f32() / (NAV_ANIM_MS as f32 / 1000.0))
                                 .clamp(0.0, 1.0)
@@ -1072,22 +835,29 @@ impl eframe::App for SpaciApp {
                             if p >= 1.0 {
                                 self.nav_anim_start = None;
                             } else {
-                                let ms = NAV_ANIM_MS
-                                    .saturating_sub(
-                                        self.nav_anim_start.unwrap().elapsed().as_millis() as u64,
-                                    )
-                                    .max(16);
-                                ctx.request_repaint_after(Duration::from_millis(ms.min(16)));
+                                ctx.request_repaint();
                             }
                         }
                         let resp = sunburst::show(
                             ui,
+                            controls,
                             data,
                             &mut self.sunburst_baked,
-                            &palette,
-                            self.scan_total_bytes,
+                            self.scan_total_bytes
+                                .filter(|_| self.current.steps.is_empty()),
                             transition_progress,
+                            |relative| {
+                                let absolute = combine_paths(&self.current, relative);
+                                absolute
+                                    .resolve(&tree)
+                                    .map(|node| (tree.name(node.name_id()).to_owned(), node.size()))
+                                    .unwrap_or_default()
+                            },
                         );
+                        if resp.focus_clicked {
+                            self.dial.open(now);
+                            ctx.request_repaint();
+                        }
 
                         // Tooltip delay logic
                         let new_target_id = resp.hovered.as_ref().map(hover_key);
@@ -1105,7 +875,7 @@ impl eframe::App for SpaciApp {
                         };
                         if should_show_tooltip {
                             if let Some(hover) = &resp.hovered {
-                                show_tooltip_for(ui, &palette, &tree, hover, &self.current);
+                                show_tooltip_for(ui, &tree, hover, &self.current);
                             }
                         } else if let Some(t) = self.hover_since {
                             let remaining = TOOLTIP_DELAY.saturating_sub(t.elapsed());
@@ -1117,15 +887,7 @@ impl eframe::App for SpaciApp {
                         // Click: dive only on regular segments (ignore free-space / aggregate).
                         if let Some(click) = resp.clicked.clone() {
                             if matches!(click.kind, SegmentKind::Regular) {
-                                let absolute = NodePath {
-                                    steps: self
-                                        .current
-                                        .steps
-                                        .iter()
-                                        .copied()
-                                        .chain(click.path.steps.iter().copied())
-                                        .collect(),
-                                };
+                                let absolute = combine_paths(&self.current, &click.path);
                                 self.dive(absolute);
                             }
                         }
@@ -1215,17 +977,6 @@ impl eframe::App for SpaciApp {
     }
 }
 
-fn truncate_middle(s: &str, max: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max {
-        return s.to_string();
-    }
-    let keep = (max - 1) / 2;
-    let head: String = chars.iter().take(keep).collect();
-    let tail: String = chars.iter().skip(chars.len() - keep).collect();
-    format!("{}…{}", head, tail)
-}
-
 fn centered_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.4);
@@ -1237,123 +988,75 @@ fn centered_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
     });
 }
 
-fn draw_scanning(ui: &mut egui::Ui, palette: &Palette, files: u64, bytes: u64, current: &str) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() * 0.35);
-        ui.label(
-            egui::RichText::new(t("label.scanning"))
-                .color(palette.text)
-                .size(18.0)
-                .strong(),
-        );
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(format!(
-                "{} {} • {}",
-                format_count(files),
-                t("label.files").to_lowercase(),
-                format_size(bytes)
-            ))
-            .color(palette.text_muted),
-        );
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(truncate_middle(current, 100))
-                .color(palette.text_muted)
-                .monospace(),
-        );
-        ui.add_space(10.0);
-        ui.add(egui::Spinner::new().size(28.0).color(palette.accent));
-    });
-}
-
-fn show_tooltip_for(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    tree: &FsTree,
-    hover: &HoverInfo,
-    base_path: &NodePath,
-) {
-    egui::show_tooltip_at_pointer(
-        ui.ctx(),
-        egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("spaci_tt")),
-        egui::Id::new("spaci_tt_content"),
-        |ui| {
-            ui.set_max_width(420.0);
-            match &hover.kind {
-                SegmentKind::FreeSpace { size } => {
-                    ui.label(egui::RichText::new(t("label.free_space")).color(palette.text));
-                    ui.separator();
+fn show_tooltip_for(ui: &egui::Ui, tree: &FsTree, hover: &HoverInfo, base_path: &NodePath) {
+    dial::segment_hint(ui, |ui, palette| match &hover.kind {
+        SegmentKind::FreeSpace { size } => {
+            ui.label(egui::RichText::new(t("label.free_space")).color(palette.text));
+            ui.add_space(3.);
+            ui.label(
+                egui::RichText::new(format!("{}: {}", t("label.size"), format_size(*size),))
+                    .color(palette.text),
+            );
+        }
+        SegmentKind::Aggregate { count, size } => {
+            let absolute = combine_paths(base_path, &hover.path);
+            let parent_abs = absolute.full_path(tree).display().to_string();
+            ui.label(
+                egui::RichText::new(format!("{} / {}", parent_abs, t("label.other")))
+                    .color(palette.text)
+                    .monospace(),
+            );
+            ui.add_space(3.);
+            ui.label(
+                egui::RichText::new(format!("{}: {}", t("label.size"), format_size(*size),))
+                    .color(palette.text),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "{}: {}",
+                    t("label.files"),
+                    format_count(*count as u64),
+                ))
+                .color(palette.text_muted),
+            );
+        }
+        SegmentKind::Regular => {
+            let absolute = combine_paths(base_path, &hover.path);
+            let Some(resolved) = absolute.resolve(tree) else {
+                return;
+            };
+            let abs = absolute.full_path(tree).display().to_string();
+            ui.label(egui::RichText::new(abs).color(palette.text).monospace());
+            ui.add_space(3.);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{}: {}",
+                    t("label.size"),
+                    format_size(resolved.size())
+                ))
+                .color(palette.text),
+            );
+            if let ResolvedNode::Dir(_, d) = &resolved {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}: {} • {}: {}",
+                        t("label.files"),
+                        format_count(d.file_count as u64),
+                        t("label.dirs"),
+                        format_count(d.dir_count as u64),
+                    ))
+                    .color(palette.text_muted),
+                );
+                if !d.accessible {
                     ui.label(
-                        egui::RichText::new(
-                            format!("{}: {}", t("label.size"), format_size(*size),),
-                        )
-                        .color(palette.text),
+                        egui::RichText::new(t("label.inaccessible"))
+                            .color(palette.text_muted)
+                            .italics(),
                     );
-                }
-                SegmentKind::Aggregate { count, size } => {
-                    let absolute = combine_paths(base_path, &hover.path);
-                    let parent_abs = absolute.full_path(tree).display().to_string();
-                    ui.label(
-                        egui::RichText::new(format!("{} / {}", parent_abs, t("label.other")))
-                            .color(palette.text)
-                            .monospace(),
-                    );
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(
-                            format!("{}: {}", t("label.size"), format_size(*size),),
-                        )
-                        .color(palette.text),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{}: {}",
-                            t("label.files"),
-                            format_count(*count as u64),
-                        ))
-                        .color(palette.text_muted),
-                    );
-                }
-                SegmentKind::Regular => {
-                    let absolute = combine_paths(base_path, &hover.path);
-                    let Some(resolved) = absolute.resolve(tree) else {
-                        return;
-                    };
-                    let abs = absolute.full_path(tree).display().to_string();
-                    ui.label(egui::RichText::new(abs).color(palette.text).monospace());
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{}: {}",
-                            t("label.size"),
-                            format_size(resolved.size())
-                        ))
-                        .color(palette.text),
-                    );
-                    if let ResolvedNode::Dir(_, d) = &resolved {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{}: {} • {}: {}",
-                                t("label.files"),
-                                format_count(d.file_count as u64),
-                                t("label.dirs"),
-                                format_count(d.dir_count as u64),
-                            ))
-                            .color(palette.text_muted),
-                        );
-                        if !d.accessible {
-                            ui.label(
-                                egui::RichText::new(t("label.inaccessible"))
-                                    .color(palette.text_muted)
-                                    .italics(),
-                            );
-                        }
-                    }
                 }
             }
-        },
-    );
+        }
+    });
 }
 
 fn combine_paths(base: &NodePath, rel: &NodePath) -> NodePath {
@@ -1372,12 +1075,169 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selecting_second_drive_shows_loader_then_results_and_preserves_them_on_escape() {
+        use eframe::App;
+        let ctx = egui::Context::default();
+        let mut app = SpicyApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let mut frame = eframe::Frame::_new_kittest();
+        let src = std::env::current_dir().unwrap().join("src");
+        app.disks = [('C', src.join("ui")), ('E', src.clone())]
+            .into_iter()
+            .map(|(letter, root)| Disk {
+                root: root.display().to_string(),
+                letter,
+                total_bytes: 1024,
+                free_bytes: 256,
+            })
+            .collect();
+        let mut draw = |app: &mut SpicyApp, time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 760.),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| app.update(ctx, &mut frame));
+            assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
+        };
+        let pos = egui::pos2(400., 384.);
+        draw(&mut app, 0., vec![]);
+        draw(&mut app, 0.5, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            draw(
+                &mut app,
+                if pressed { 0.8 } else { 0.85 },
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        assert!(matches!(app.state, State::Scanning));
+        assert_eq!(app.scan_root_prefix, src.display().to_string());
+        let events = app.rx.take();
+        draw(&mut app, 0.9, vec![]);
+        app.rx = events;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(app.state, State::Scanning) {
+            assert!(Instant::now() < deadline);
+            app.pump_scan_events();
+            std::thread::yield_now();
+        }
+        draw(&mut app, 1.3, vec![]);
+        let tree = app.tree.clone().unwrap();
+        assert!(app.sunburst_baked.is_some());
+        // The home icon precedes the path. Esc restores the last scan.
+        let home = egui::pos2(22. + toolbar::LOGO_SPACE, 18.);
+        draw(&mut app, 1.35, vec![egui::Event::PointerMoved(home)]);
+        for pressed in [true, false] {
+            draw(
+                &mut app,
+                if pressed { 1.4 } else { 1.45 },
+                vec![egui::Event::PointerButton {
+                    pos: home,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        draw(&mut app, 1.5, vec![]);
+        assert!(matches!(app.state, State::Idle));
+        draw(
+            &mut app,
+            1.6,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert!(matches!(app.state, State::Viewing));
+        assert!(Arc::ptr_eq(&tree, app.tree.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn space_opens_dial_and_escape_restores_the_live_chart() {
+        use eframe::App;
+        let ctx = egui::Context::default();
+        let mut app = SpicyApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut render = |app: &mut SpicyApp, time: f64, key: Option<egui::Key>| {
+            let mut input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 760.),
+                )),
+                ..Default::default()
+            };
+            if let Some(key) = key {
+                for pressed in [true, false] {
+                    input.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    });
+                }
+            }
+            let out = ctx.run(input, |ctx| app.update(ctx, &mut frame));
+            assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
+        };
+        app.start_scan(std::env::current_dir().unwrap().join("src"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(app.state, State::Scanning) {
+            assert!(Instant::now() < deadline);
+            app.pump_scan_events();
+            std::thread::yield_now();
+        }
+        render(&mut app, 0., None);
+        let mesh = app.sunburst_baked.as_ref().unwrap().wheel.base_mesh.clone();
+        render(&mut app, 0.1, Some(egui::Key::Space));
+        assert!(app.dial.visible());
+        render(&mut app, 0.6, None);
+        render(&mut app, 0.62, Some(egui::Key::Escape));
+        render(&mut app, 0.85, None);
+        render(&mut app, 0.86, None);
+        assert!(!app.dial.visible());
+        assert!(Arc::ptr_eq(
+            &mesh,
+            &app.sunburst_baked.as_ref().unwrap().wheel.base_mesh
+        ));
+        let center = app.sunburst_baked.as_ref().unwrap().center;
+        let mut input = egui::RawInput {
+            time: Some(1.),
+            events: vec![egui::Event::PointerMoved(center)],
+            ..Default::default()
+        };
+        for pressed in [true, false] {
+            input.events.push(egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let _ = ctx.run(input, |ctx| app.update(ctx, &mut frame));
+        assert!(app.dial.visible());
+    }
+
+    #[test]
     fn scan_search_and_reuse_mesh_in_headless_frames() {
         use eframe::App;
         let ctx = egui::Context::default();
-        let mut app = SpaciApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let mut app = SpicyApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
         let mut frame = eframe::Frame::_new_kittest();
-        let render = |app: &mut SpaciApp, frame: &mut eframe::Frame| {
+        let render = |app: &mut SpicyApp, frame: &mut eframe::Frame| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1399,11 +1259,11 @@ mod tests {
         }
         assert!(matches!(app.scan_info, Some((Backend::Walk, _, None))));
         render(&mut app, &mut frame);
-        let mesh = app.sunburst_baked.as_ref().unwrap().mesh.clone();
+        let mesh = app.sunburst_baked.as_ref().unwrap().wheel.base_mesh.clone();
         render(&mut app, &mut frame);
         assert!(Arc::ptr_eq(
             &mesh,
-            &app.sunburst_baked.as_ref().unwrap().mesh
+            &app.sunburst_baked.as_ref().unwrap().wheel.base_mesh
         ));
         app.search_open = true;
         app.search_query = "nothing-to-find".into();
@@ -1417,6 +1277,12 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(app.search_results[0].name, "walker.rs");
+        let file = app.search_results[0].path.clone();
+        let expected_parent = file.pop().unwrap();
+        app.dive(file);
+        assert_eq!(app.current.steps, expected_parent.steps);
+        render(&mut app, &mut frame);
+        assert!(app.sunburst_baked.is_some());
         app.start_scan(std::env::current_dir().unwrap().join("src"));
         assert!(app.search_results.is_empty());
         app.cancel_scan();

@@ -11,8 +11,8 @@ $ErrorActionPreference = 'Stop'
 if (Test-Path -LiteralPath $Report) { throw 'Choose a new report filename.' }
 $target = Join-Path $PSScriptRoot '..\target'
 $binaries = @{
-    before = Join-Path $target 'spaci-memory-before.exe'
-    after = Join-Path $target 'spaci-bench.exe'
+    before = Join-Path $target 'spicy-memory-before.exe'
+    after = Join-Path $target 'spicy-bench.exe'
 }
 foreach ($path in $binaries.Values) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing build: $path" }

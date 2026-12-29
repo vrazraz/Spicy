@@ -43,7 +43,10 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     let dark = match mode {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
-        ThemeMode::System => ctx.style().visuals.dark_mode,
+        ThemeMode::System => ctx.system_theme().map_or_else(
+            || ctx.style().visuals.dark_mode,
+            |theme| theme == egui::Theme::Dark,
+        ),
     };
     let pal = if dark {
         Palette::dark()
@@ -57,6 +60,7 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     };
     v.panel_fill = pal.bg;
     v.window_fill = pal.surface;
+    v.popup_shadow = egui::epaint::Shadow::NONE;
     v.extreme_bg_color = pal.surface;
     v.override_text_color = Some(pal.text);
     v.hyperlink_color = pal.accent;

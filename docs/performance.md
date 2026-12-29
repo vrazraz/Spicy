@@ -1,4 +1,4 @@
-# Measuring Spaci on Windows
+# Measuring Spicy on Windows
 
 ## Choosing the scanner
 
@@ -9,9 +9,9 @@ these commands in PowerShell from the repository root.
 
 ```powershell
 cargo build --locked --release --features bench
-Copy-Item -LiteralPath .\target\release\spaci.exe -Destination .\target\spaci-bench.exe
+Copy-Item -LiteralPath .\target\release\spicy.exe -Destination .\target\spicy-bench.exe
 cargo build --locked --release
-.\target\spaci-bench.exe --bench walk .\src 7
+.\target\spicy-bench.exe --bench walk .\src 7
 ```
 
 | Mode | Input and behavior |
@@ -30,12 +30,12 @@ drive. The optional final argument creates a new report and refuses to
 overwrite a file.
 
 ```powershell
-.\target\spaci-bench.exe --bench mft E:\ 7 .\target\mft-results.csv
-.\target\spaci-bench.exe --bench compare E:\ 3 .\target\comparison.csv
-.\target\spaci-bench.exe --bench refresh E:\ 6 .\target\refresh.csv
-.\target\spaci-bench.exe --bench refresh-check E:\ 5 .\target\refresh-check.csv
-.\target\spaci-bench.exe --bench walk E:\ 3
-.\target\spaci-bench.exe --bench verify E:\ 1
+.\target\spicy-bench.exe --bench mft E:\ 7 .\target\mft-results.csv
+.\target\spicy-bench.exe --bench compare E:\ 3 .\target\comparison.csv
+.\target\spicy-bench.exe --bench refresh E:\ 6 .\target\refresh.csv
+.\target\spicy-bench.exe --bench refresh-check E:\ 5 .\target\refresh-check.csv
+.\target\spicy-bench.exe --bench walk E:\ 3
+.\target\spicy-bench.exe --bench verify E:\ 1
 ```
 
 The CSV reports the backend, file and folder counts, logical bytes, and
@@ -60,8 +60,8 @@ resident pages and `private_bytes` measures private committed memory.
 Their `peak_` columns cover the process lifetime through that sample.
 These counters include allocator overhead and exclude the desktop window.
 
-Save the instrumented baseline as `target/spaci-memory-before.exe` and
-the candidate as `target/spaci-bench.exe`. The comparison script starts
+Save the instrumented baseline as `target/spicy-memory-before.exe` and
+the candidate as `target/spicy-bench.exe`. The comparison script starts
 a fresh process per build and pair, alternates order and writes the CSV
 only after the last run. Use an elevated shell for a drive root.
 
@@ -106,7 +106,7 @@ the session releases its reference to the original names.
 The `usn` backend reads the existing [NTFS change journal](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_read_usn_journal)
 from a position captured before the full scan. It rereads groups of 256
 records that contain changed file references, then rebuilds the tree from
-all groups. Spaci never creates or modifies the journal. If the journal
+all groups. Spicy never creates or modifies the journal. If the journal
 is unavailable, the `unchanged` backend requires a continuously quiet
 [subtree notification handle](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationw).
 The `mft` label always means a full pass. A changed volume identity, a
@@ -155,9 +155,9 @@ subdirectories. The crate is only a source for the test fixture.
 
 ```powershell
 cargo info ntfs@0.4.0
-$env:SPACI_TEST_IMAGE = (Get-Item "$env:USERPROFILE\.cargo\registry\src\*\ntfs-0.4.0\testdata\testfs1").FullName
+$env:SPICY_TEST_IMAGE = (Get-Item "$env:USERPROFILE\.cargo\registry\src\*\ntfs-0.4.0\testdata\testfs1").FullName
 cargo test --locked --features bench -- --include-ignored
-.\target\spaci-bench.exe --bench image $env:SPACI_TEST_IMAGE 7
+.\target\spicy-bench.exe --bench image $env:SPICY_TEST_IMAGE 7
 ```
 
 The drive reader gets [NTFS volume geometry](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-ntfs_volume_data_buffer)
@@ -167,7 +167,7 @@ before reading attributes. File lengths come from the resident value length
 or the logical size of the initial nonresident data extent. The scanner
 opens the volume read-only, without a lock or a snapshot.
 The MFT allocation bitmap can identify large runs of unused records.
-Spaci checks gaps with [FSCTL_GET_NTFS_FILE_RECORD](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_ntfs_file_record)
+Spicy checks gaps with [FSCTL_GET_NTFS_FILE_RECORD](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_get_ntfs_file_record)
 and retries without skipping on a discrepancy. For an accessible split
 file whose length is unresolved, [OpenFileById](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-openfilebyid)
 allows a metadata lookup on the same live volume. Image scans never query
@@ -181,7 +181,7 @@ MFT decoder without admin access.
 
 ```powershell
 rustup component add llvm-tools-preview
-.\scripts\pgo.ps1 -TrainingPaths @('.\src', '.\docs') -Image $env:SPACI_TEST_IMAGE -Runs 7
+.\scripts\pgo.ps1 -TrainingPaths @('.\src', '.\docs') -Image $env:SPICY_TEST_IMAGE -Runs 7
 ```
 
 The script applies [Rust PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.html)

@@ -216,7 +216,7 @@ mod tests {
     use super::*;
     #[test]
     fn subtree_notification_is_sticky_across_refreshes() {
-        let dir = std::env::temp_dir().join(format!("spaci-watch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("spicy-watch-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let child = dir.join("child");
         std::fs::create_dir(&child).unwrap();

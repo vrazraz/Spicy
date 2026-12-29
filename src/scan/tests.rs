@@ -10,7 +10,7 @@ fn a_deleted_small_segment_is_not_counted_in_other() {
     b.file(0, "removed", 5000).unwrap();
     let mut tree = b.finish(&AtomicBool::new(false)).unwrap();
     tree.remove(&NodePath::from_raw_steps(vec![2])).unwrap();
-    let data = build_sunburst(&tree, 0, None, &Default::default());
+    let data = build_sunburst(&tree, 0, None);
     assert!(matches!(
         data.segments.last().unwrap().kind,
         SegmentKind::Aggregate {
@@ -111,7 +111,7 @@ fn auto_uses_walk_for_folders_and_respects_cancel() {
 #[test]
 fn walker_merges_dirs_files_and_tiny_in_descending_order() {
     let path = std::env::temp_dir().join(format!(
-        "spaci-{}-{}",
+        "spicy-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -153,7 +153,7 @@ fn walker_merges_dirs_files_and_tiny_in_descending_order() {
 #[test]
 fn missing_directory_is_inaccessible() {
     let tree = scan(
-        &std::env::temp_dir().join("spaci-unavailable-path-432f777b"),
+        &std::env::temp_dir().join("spicy-unavailable-path-432f777b"),
         Mode::Auto,
     )
     .unwrap()
@@ -164,7 +164,7 @@ fn missing_directory_is_inaccessible() {
 
 #[test]
 fn empty_folder_is_accessible() {
-    let path = std::env::temp_dir().join(format!("spaci-{}-empty", std::process::id()));
+    let path = std::env::temp_dir().join(format!("spicy-{}-empty", std::process::id()));
     std::fs::create_dir(&path).unwrap();
     let result = scan(&path, Mode::Auto);
     std::fs::remove_dir(&path).unwrap();
@@ -188,6 +188,28 @@ fn builder_handles_unordered_parents_and_rejects_reachable_cycles() {
     );
     let mut b = builder::Builder::new("C:\\".into());
     assert!(b.directory(0, 1, "cycle", true).is_err());
+}
+
+#[test]
+fn search_scope_is_applied_before_the_limit_and_keeps_nested_hits() {
+    let cancel = AtomicBool::new(false);
+    let mut b = builder::Builder::new("C:\\".into());
+    b.directory(1, 0, "Data", true).unwrap();
+    b.directory(2, 1, "Data Folder", true).unwrap();
+    for i in 0..search::LIMIT {
+        b.file(1, &format!("data{i}.txt"), 16000).unwrap();
+    }
+    b.file(2, "data.txt", 5000).unwrap();
+    let tree = b.finish(&cancel).unwrap();
+    let dirs = search::find_in(&tree, "Data", &cancel, search::Scope::Folders);
+    assert_eq!(dirs.len(), 2);
+    assert_eq!(
+        dirs[1].path.full_path(&tree),
+        Path::new(r"C:\Data\Data Folder")
+    );
+    let files = search::find_in(&tree, "Data", &cancel, search::Scope::Files);
+    assert_eq!(files.len(), search::LIMIT);
+    assert!(files.iter().all(|hit| !hit.is_dir));
 }
 
 #[test]

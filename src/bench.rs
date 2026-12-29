@@ -7,7 +7,7 @@ use std::io::Write;
 use std::{hint::black_box, path::PathBuf, sync::atomic::AtomicBool, time::Instant};
 
 const USAGE: &str =
-    "spaci --bench <auto|walk|mft|compare|refresh|refresh-check|verify|image> <directory, drive root or raw image> [iterations] [new-summary.csv]";
+    "spicy --bench <auto|walk|mft|compare|refresh|refresh-check|verify|image> <directory, drive root or raw image> [iterations] [new-summary.csv]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Benchmark {
@@ -164,10 +164,10 @@ fn measure(kind: Benchmark, n: usize, path: PathBuf, writer: &mut dyn Write) -> 
             return Err("Scan root is inaccessible".into());
         }
         let t = Instant::now();
-        black_box(scan::search::find(&tree, "spaci-no-hit-542ab", &cancel));
+        black_box(scan::search::find(&tree, "spicy-no-hit-542ab", &cancel));
         let search_ms = t.elapsed().as_secs_f64() * 1000.0;
         let t = Instant::now();
-        let data = sunburst::build_sunburst(&tree, scan::ROOT_DIR, None, &Default::default());
+        let data = sunburst::build_sunburst(&tree, scan::ROOT_DIR, None);
         black_box(sunburst::bake(&data, rect));
         let layout_ms = t.elapsed().as_secs_f64() * 1000.0;
         writeln!(
@@ -263,7 +263,7 @@ mod tests {
     }
     #[test]
     fn summary_cannot_overwrite_an_existing_report() {
-        let path = std::env::temp_dir().join(format!("spaci-{}-summary.csv", std::process::id()));
+        let path = std::env::temp_dir().join(format!("spicy-{}-summary.csv", std::process::id()));
         std::fs::write(&path, b"old").unwrap();
         let failed = report_file(&path).is_err();
         let content = std::fs::read(&path).unwrap();
