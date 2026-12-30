@@ -235,7 +235,9 @@ impl SpicyApp {
             _ => None,
         };
         if let Some(dir_id) = view_dir {
-            self.sunburst_cache = Some(sunburst::build_sunburst(&tree, dir_id, free_bytes));
+            let data = sunburst::build_sunburst(&tree, dir_id, free_bytes);
+            self.assistant.questions.bind(&tree, &self.current, &data);
+            self.sunburst_cache = Some(data);
             self.sunburst_key = Some((self.current.steps.clone(), total_used));
             self.sunburst_baked = None;
             // Reveal each new level without modifying the baked vertices.
@@ -818,7 +820,10 @@ impl eframe::App for SpicyApp {
                     .fill(palette.bg)
                     .inner_margin(egui::Margin::same(4)),
             )
-            .show(ctx, |ui| {
+            .show(ctx, |canvas| {
+                let layout = self.assistant.questions.layout(canvas.max_rect(), controls);
+                let mut chart = canvas.new_child(egui::UiBuilder::new().max_rect(layout.chart));
+                let ui = &mut chart;
                 match (&self.state, self.dial.visible()) {
                     (State::Idle, false) => {
                         if let Some(index) = self.picker.show(ui, &self.disks) {
@@ -867,6 +872,15 @@ impl eframe::App for SpicyApp {
                                 ctx.request_repaint();
                             }
                         }
+                        // One continuous background under the chart and all
+                        // questions, even when the chart needs to move aside.
+                        let bounds = canvas.max_rect();
+                        dial::field(
+                            &canvas.painter_at(bounds),
+                            bounds,
+                            bounds.center(),
+                            ui.visuals().dark_mode,
+                        );
                         let resp = sunburst::show(
                             ui,
                             controls,
@@ -1021,7 +1035,7 @@ impl eframe::App for SpicyApp {
                             });
                             if explain {
                                 if let Some(target) = target {
-                                    self.assistant.explain(ctx, &tree, &target.absolute_path);
+                                    self.ask_question(&tree, &target.absolute_path);
                                 }
                             } else if pending_rescan {
                                 // Drop the local Arc clone so Arc::make_mut in
@@ -1033,6 +1047,14 @@ impl eframe::App for SpicyApp {
                         }
                     }
                 }
+                let wheel = if matches!(self.state, State::Viewing) && !self.dial.visible() {
+                    self.sunburst_baked.as_ref()
+                } else {
+                    None
+                };
+                self.assistant
+                    .questions
+                    .show(canvas, layout, wheel, &palette);
             });
         self.assistant_dialog(ctx, &palette);
     }

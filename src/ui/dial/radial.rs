@@ -183,11 +183,17 @@ impl Wheel {
             (part.height - 30.) * self.view.unit,
         )
     }
-    #[cfg(test)]
-    fn anchor(&self, i: usize) -> Pos2 {
+    pub(in crate::ui) fn anchor(&self, i: usize) -> Pos2 {
         let (w, z) = self.parts[i].surface(self.view);
         self.view
             .project(Vec2::angled(w.angle) * ((w.inner + w.outer) * 0.5), z)
+    }
+    pub(in crate::ui) fn hub_anchor(&self, left: bool) -> Pos2 {
+        let side = if left { -1. } else { 1. };
+        self.view.hub() + self.hub_size() * vec2(side * 0.86, -0.36)
+    }
+    pub(in crate::ui) fn keep_orientation(&mut self, old: &Self) {
+        self.view.keep_orientation(old.view);
     }
     pub fn face(&self, i: usize) -> (Slice, f32, impl Fn(Vec2) -> Pos2) {
         let view = self.view;

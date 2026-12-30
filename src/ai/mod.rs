@@ -10,7 +10,7 @@ use crate::i18n::Lang;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, OnceLock,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,17 +50,27 @@ pub enum Event {
 
 pub struct Task {
     pub rx: Receiver<Event>,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<Cancellation>,
+}
+// Each question owns its HTTP pool. Closing one connection must never
+// interrupt another question, a connection test or a chart review.
+#[derive(Default)]
+struct Cancellation {
+    stopped: AtomicBool,
+    client: OnceLock<ureq::Agent>,
 }
 impl Drop for Task {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
+        self.cancel.stopped.store(true, Ordering::Release);
+        if let Some(client) = self.cancel.client.get() {
+            client.clone().shutdown();
+        }
     }
 }
 impl Task {
     pub fn start(ctx: egui::Context, mut agent: Connection, request: Request, lang: Lang) -> Self {
         let (tx, rx) = unbounded();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(Cancellation::default());
         let task = Self {
             rx,
             cancel: cancel.clone(),
@@ -89,11 +99,11 @@ impl Task {
 struct Worker {
     tx: Sender<Event>,
     ctx: egui::Context,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<Cancellation>,
 }
 impl Worker {
     fn check(&self) -> Result<()> {
-        if self.cancel.load(Ordering::Acquire) {
+        if self.cancel.stopped.load(Ordering::Acquire) {
             Err(Error::Cancelled)
         } else {
             Ok(())

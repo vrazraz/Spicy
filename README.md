@@ -49,7 +49,8 @@ In the example above, the purple **Textures** folder takes up **9.3%** of **Stud
 
 Click **✦** in the upper right. If Spicy finds Codex, Claude Code or Grok and you’re already signed in, select it and click **Connect**. You can also start Ollama or LM Studio with a chat model, or enter a base URL, model and API key for an OpenAI Chat Completions compatible server.
 
-- **What is this?** in the right-click menu explains what a file or folder might contain, which application uses it and how removal could affect you.
+- **What is this?** in the right-click menu opens a callout explaining what a file or folder might contain, which application uses it and how removal could affect you. Keep rotating the chart, exploring folders or asking about other segments while you wait. Up to three questions run at once. **Stop** cancels just that request. A cloud provider may still charge for a request it has received.
+- Each callout stays open until you click **×**. Use the chevron to collapse it. If you navigate away, the line reconnects when its segment reappears. Asking about the same item again brings the existing answer into view.
 - **The broom** reviews files and folders on every ring of the current chart. Check the request count before you start. Possible caches and temporary files appear in green. Hover for the reason. The total counts nested items once and excludes free space and **Other**.
 
 **Privacy and cost.** Connecting sends a test request. Analysis shares names, partial paths, sizes and counts. Folder explanations include up to eight child names. Spicy excludes file contents. Installed agents may use paid cloud services. Spicy keeps your API key in memory until you disconnect or close the app.

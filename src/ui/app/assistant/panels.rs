@@ -184,11 +184,10 @@ impl Assistant {
         Action::Idle
     }
 
-    pub(super) fn working(&self, ui: &mut Ui, panel: Panel, pal: &Palette) -> Action {
+    pub(super) fn working(&self, ui: &mut Ui, panel: Panel) -> Action {
         let (i, total) = self.progress;
         let text = match panel {
             Panel::Settings => tr("Проверяю подключение…", "Checking connection…"),
-            Panel::Explain => tr("Изучаю назначение объекта…", "Identifying the item…"),
             Panel::Review => tr(
                 "Ищу кандидатов на очистку…",
                 "Looking for cleanup candidates…",
@@ -200,48 +199,9 @@ impl Assistant {
         });
         if panel == Panel::Review && total > 0 {
             ui.add(egui::ProgressBar::new(i as f32 / total as f32).text(format!("{i} / {total}")));
-        } else if let Some((path, _)) = &self.target {
-            note(ui, pal, path.display().to_string());
         }
         if ui.button(tr("Отмена", "Cancel")).clicked() {
             return Action::Cancel;
-        }
-        Action::Idle
-    }
-
-    pub(super) fn explain_content(&self, ui: &mut Ui, pal: &Palette) -> Action {
-        if let Some((path, bytes)) = &self.target {
-            ui.label(RichText::new(path.display().to_string()).strong());
-            note(ui, pal, format_size(*bytes));
-        }
-        if let Some(answer) = &self.explanation {
-            for (heading, text) in [
-                (tr("Что внутри", "Contents"), &answer.contents),
-                (tr("Для чего нужно", "Purpose"), &answer.purpose),
-                (tr("Можно ли удалить", "Can I delete it?"), &answer.advice),
-            ] {
-                ui.separator();
-                ui.strong(heading);
-                ui.label(text);
-            }
-            let badge = if answer.candidate {
-                tr(
-                    "Кандидат на очистку после проверки",
-                    "Cleanup candidate after verification",
-                )
-            } else {
-                tr("Рекомендуется сохранить", "Keep this item")
-            };
-            let color = if answer.candidate {
-                green(ui.visuals().dark_mode)
-            } else {
-                pal.accent
-            };
-            ui.colored_label(color, format!("{}   {badge}", icon::SHIELD_CHECK));
-            warning(ui, pal);
-        }
-        if ui.button(t("btn.close")).clicked() {
-            return Action::Close;
         }
         Action::Idle
     }

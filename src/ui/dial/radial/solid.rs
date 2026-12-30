@@ -24,6 +24,12 @@ pub(super) struct View {
 }
 
 impl View {
+    pub(super) fn keep_orientation(&mut self, old: Self) {
+        self.turn = old.turn;
+        self.pitch = old.pitch;
+        self.sin = old.sin;
+        self.cos = old.cos;
+    }
     pub fn new(center: Pos2, radius: f32) -> Self {
         let pitch = 36_f32.to_radians();
         Self {

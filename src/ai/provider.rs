@@ -70,7 +70,7 @@ impl Connection {
                 if self.agent == Agent::Api {
                     return Err(Error::NoModel);
                 }
-                let models = self.http(None)?;
+                let models = self.http(None, work)?;
                 self.model = models["data"]
                     .as_array()
                     .and_then(|res| {
@@ -101,7 +101,7 @@ impl Connection {
     pub(super) fn ask(&self, prompt: &str, work: &Worker) -> Result<String> {
         work.check()?;
         let output = if self.agent.http() {
-            let response = self.http(Some(prompt))?;
+            let response = self.http(Some(prompt), work)?;
             response["choices"][0]["message"]["content"]
                 .as_str()
                 .ok_or(Error::InvalidAnswer)?
@@ -120,20 +120,26 @@ impl Connection {
         Ok(output)
     }
 
-    fn http(&self, prompt: Option<&str>) -> Result<Value> {
-        let config = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(8)))
-            .timeout_global(Some(TIMEOUT))
-            .proxy(None)
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build();
-        let client = ureq::Agent::new_with_config(config);
+    fn http(&self, prompt: Option<&str>, work: &Worker) -> Result<Value> {
+        let client = work.cancel.client.get_or_init(|| {
+            let config = ureq::Agent::config_builder()
+                .max_redirects(0)
+                .timeout_resolve(Some(Duration::from_secs(8)))
+                .timeout_connect(Some(Duration::from_secs(8)))
+                .timeout_global(Some(TIMEOUT))
+                .proxy(None)
+                .tls_config(
+                    TlsConfig::builder()
+                        .provider(TlsProvider::NativeTls)
+                        .root_certs(RootCerts::PlatformVerifier)
+                        .build(),
+                )
+                .build();
+            ureq::Agent::new_with_config(config)
+        });
+        // A drop racing with the first client initialization may have seen
+        // an empty OnceLock. Check again before sending any data.
+        work.check()?;
         let base = normalize(&self.base)?;
         let token = (!self.key.is_empty()).then(|| format!("Bearer {}", self.key));
         let response = if let Some(text) = prompt {

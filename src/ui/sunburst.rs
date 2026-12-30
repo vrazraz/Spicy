@@ -1,7 +1,4 @@
-use super::dial::{
-    self,
-    radial::{available_radius, Slice, Wheel, HOVER_GAIN},
-};
+use super::dial::radial::{available_radius, Slice, Wheel, HOVER_GAIN};
 use crate::i18n::{format_size, format_size_pair, t};
 use crate::scan::{ChildRef, DirId, FsTree, NodePath};
 use egui::{Color32, Pos2, Rect, Response, Sense, Ui, Vec2};
@@ -216,12 +213,14 @@ pub fn show(
     if baked.as_ref().is_none_or(|b| {
         (b.rect_size - bounds.size()).length_sq() > 0.25 || b.center != bounds.center()
     }) {
-        *baked = Some(bake(data, bounds));
+        let mut next = bake(data, bounds);
+        if let Some(previous) = baked.as_ref() {
+            next.wheel.keep_orientation(&previous.wheel);
+        }
+        *baked = Some(next);
     }
     let b = baked.as_mut().unwrap();
-    let center = b.center;
     let point = response.hover_pos();
-    dial::field(&p, rect, center, dark);
     let hovered_idx = b.wheel.show(
         &p,
         &response,

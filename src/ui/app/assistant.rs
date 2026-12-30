@@ -12,6 +12,7 @@ use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
 
 mod panels;
+mod questions;
 pub(super) fn green(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(40, 210, 140)
@@ -30,7 +31,6 @@ fn tr(ru: &'static str, en: &'static str) -> &'static str {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Panel {
     Settings,
-    Explain,
     Review,
 }
 #[derive(Default)]
@@ -42,8 +42,7 @@ pub(super) struct Assistant {
     task: Option<Task>,
     progress: (usize, usize),
     error: Option<Error>,
-    target: Option<(PathBuf, u64)>,
-    explanation: Option<Explanation>,
+    pub(super) questions: questions::Questions,
     report: Option<Report>,
 }
 
@@ -70,10 +69,9 @@ impl Assistant {
         self.draft = None;
         self.panel = None;
         self.error = None;
-        self.explanation = None;
-        self.target = None;
     }
     pub(super) fn reset_view(&mut self) {
+        self.questions.detach();
         self.report = None;
         if self.panel != Some(Panel::Settings) {
             self.close()
@@ -82,16 +80,6 @@ impl Assistant {
     fn launch(&mut self, ctx: &Context, agent: Connection, request: Request) {
         self.error = None;
         self.task = Some(Task::start(ctx.clone(), agent, request, i18n::current()));
-    }
-    pub(super) fn explain(&mut self, ctx: &Context, tree: &FsTree, path: &NodePath) {
-        let (Some(agent), Some(item)) = (self.active.clone(), Item::new(tree, path, 0, true))
-        else {
-            return;
-        };
-        self.close();
-        self.target = Some((item.path.clone(), item.bytes));
-        self.panel = Some(Panel::Explain);
-        self.launch(ctx, agent, Request::Explain(item));
     }
     pub(super) fn status(&mut self, ui: &mut Ui) {
         let Some(r) = &self.report else { return };
@@ -188,6 +176,9 @@ impl SpicyApp {
         self.assistant.report = report;
     }
     pub(super) fn poll_assistant(&mut self) {
+        self.assistant
+            .questions
+            .poll(&self.ctx, self.assistant.active.as_ref());
         while let Some(task) = &self.assistant.task {
             let response = match task.rx.try_recv() {
                 Ok(Event::Progress(i, total)) => {
@@ -204,7 +195,7 @@ impl SpicyApp {
                     self.assistant.draft = None;
                     self.assistant.active = Some(connection);
                 }
-                Ok(Reply::Explained(answer)) => self.assistant.explanation = Some(answer),
+                Ok(Reply::Explained(_)) => self.assistant.error = Some(Error::InvalidAnswer),
                 Ok(Reply::Reviewed(report)) => self.set_report(Some(report)),
                 Err(err) => self.assistant.error = Some(err),
             }
@@ -232,7 +223,6 @@ impl SpicyApp {
                 ui.horizontal(|ui| {
                     let title = match panel {
                         Panel::Settings => tr("ИИ-агент", "AI agent"),
-                        Panel::Explain => t("ai.explain"),
                         Panel::Review => tr("Анализ сегментов", "Segment analysis"),
                     };
                     ui.label(RichText::new(icon::SPARKLE).size(25.).color(pal.accent));
@@ -255,11 +245,9 @@ impl SpicyApp {
                     .show(ui, |ui| {
                         let a = &mut self.assistant;
                         let next = if a.task.is_some() {
-                            a.working(ui, panel, pal)
+                            a.working(ui, panel)
                         } else if panel == Panel::Settings {
                             a.settings_content(ui, pal)
-                        } else if panel == Panel::Explain {
-                            a.explain_content(ui, pal)
                         } else {
                             a.review_content(ui, pal)
                         };
@@ -290,7 +278,8 @@ impl SpicyApp {
             }
             Action::Disconnect => {
                 self.set_report(None);
-                self.assistant = Assistant::default();
+                self.assistant.active = None;
+                self.assistant.questions.cancel_pending();
                 self.assistant.settings();
             }
             Action::Clear => {

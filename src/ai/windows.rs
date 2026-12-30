@@ -219,8 +219,16 @@ fn run(app: &Path, args: &[&str], cwd: &Path, input: &str, work: &Worker) -> Res
     let (stdin, mut writer) = io::pipe().map_err(|_| Error::Start)?;
     let (reader, stdout) = io::pipe().map_err(|_| Error::Start)?;
     let (errors, stderr) = io::pipe().map_err(|_| Error::Start)?;
-    let (process, job) = start(app, args, cwd, [raw(&stdin), raw(&stdout), raw(&stderr)])?;
-    drop((stdin, stdout, stderr));
+    // Only the launch is serialized. No other Spicy agent may inherit
+    // these pipe ends and keep a sibling's stdin or stdout open.
+    static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let (process, job) = {
+        let _guard = LAUNCH.lock().map_err(|_| Error::Start)?;
+        work.check()?;
+        let result = start(app, args, cwd, [raw(&stdin), raw(&stdout), raw(&stderr)]);
+        drop((stdin, stdout, stderr));
+        result?
+    };
     let input = input.as_bytes().to_owned();
     std::thread::spawn(move || {
         let _ = writer.write_all(&input);
