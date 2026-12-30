@@ -1,3 +1,4 @@
+mod assistant;
 mod toolbar;
 
 use super::dial::{self, drives::Picker, Action, Dial};
@@ -65,6 +66,7 @@ fn hover_key(h: &HoverInfo) -> HoverKey {
 }
 
 pub struct SpicyApp {
+    assistant: assistant::Assistant,
     logo: egui::TextureHandle,
     disks: Vec<Disk>,
     state: State,
@@ -155,6 +157,7 @@ impl SpicyApp {
             egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
         );
         Self {
+            assistant: assistant::Assistant::default(),
             logo,
             disks: list_fixed_disks(),
             state: State::Idle,
@@ -195,6 +198,8 @@ impl SpicyApp {
     }
 
     fn invalidate_sunburst(&mut self) {
+        self.assistant.reset_view();
+        self.context_target = None;
         self.sunburst_cache = None;
         self.sunburst_key = None;
         self.sunburst_baked = None;
@@ -556,18 +561,26 @@ impl eframe::App for SpicyApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let palette = theme::apply(ctx, self.theme_mode);
+        self.poll_assistant();
         self.pump_scan_events();
         self.update_window_title(ctx);
-        self.handle_dropped_files(ctx);
+        let ai_open = self.assistant.is_open();
+        if !ai_open {
+            self.handle_dropped_files(ctx);
+        }
 
         // Keyboard shortcuts
-        let (mut esc, back, toggle_search) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::Escape),
-                i.key_pressed(egui::Key::Backspace),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::F),
-            )
-        });
+        let (mut esc, back, toggle_search) = if ai_open {
+            (false, false, false)
+        } else {
+            ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Escape),
+                    i.key_pressed(egui::Key::Backspace),
+                    i.modifiers.ctrl && i.key_pressed(egui::Key::F),
+                )
+            })
+        };
         let now = ctx.input(|i| i.time);
         let space = ctx.input(|i| {
             i.modifiers.is_none()
@@ -583,7 +596,10 @@ impl eframe::App for SpicyApp {
                     )
                 })
         });
-        if (space && !ctx.wants_keyboard_input()) && !matches!(self.state, State::Scanning) {
+        if !ai_open
+            && (space && !ctx.wants_keyboard_input())
+            && !matches!(self.state, State::Scanning)
+        {
             if self.dial.visible() {
                 self.dial.dismiss(now);
             } else {
@@ -789,6 +805,7 @@ impl eframe::App for SpicyApp {
                                     .color(palette.text_muted),
                                 );
                             }
+                            self.assistant.status(ui);
                         }
                     });
                 });
@@ -894,7 +911,7 @@ impl eframe::App for SpicyApp {
                         };
                         if should_show_tooltip {
                             if let Some(hover) = &resp.hovered {
-                                show_tooltip_for(ui, &tree, hover, &self.current);
+                                show_tooltip_for(ui, &tree, hover, &self.current, &self.assistant);
                             }
                         } else if let Some(t) = self.hover_since {
                             let remaining = TOOLTIP_DELAY.saturating_sub(t.elapsed());
@@ -946,9 +963,24 @@ impl eframe::App for SpicyApp {
                         if self.context_target.is_some() {
                             let target = self.context_target.clone();
                             let mut pending_rescan = false;
+                            let mut explain = false;
                             resp.response.context_menu(|ui| {
                                 let Some(t_) = &target else { return };
                                 ui.set_min_width(220.0);
+                                if self.assistant.connected() {
+                                    if ui
+                                        .button(format!(
+                                            "{}  {}",
+                                            egui_phosphor::regular::SPARKLE,
+                                            t("ai.explain")
+                                        ))
+                                        .clicked()
+                                    {
+                                        explain = true;
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                }
                                 if ui
                                     .button(format!(
                                         "{}  {}",
@@ -987,7 +1019,11 @@ impl eframe::App for SpicyApp {
                                     ui.close_menu();
                                 }
                             });
-                            if pending_rescan {
+                            if explain {
+                                if let Some(target) = target {
+                                    self.assistant.explain(ctx, &tree, &target.absolute_path);
+                                }
+                            } else if pending_rescan {
                                 // Drop the local Arc clone so Arc::make_mut in
                                 // apply_incremental_delete sees a unique owner
                                 // and can mutate in place (no big clone).
@@ -998,6 +1034,7 @@ impl eframe::App for SpicyApp {
                     }
                 }
             });
+        self.assistant_dialog(ctx, &palette);
     }
 }
 
@@ -1031,7 +1068,13 @@ fn centered_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
     });
 }
 
-fn show_tooltip_for(ui: &egui::Ui, tree: &FsTree, hover: &HoverInfo, base_path: &NodePath) {
+fn show_tooltip_for(
+    ui: &egui::Ui,
+    tree: &FsTree,
+    hover: &HoverInfo,
+    base_path: &NodePath,
+    assistant: &assistant::Assistant,
+) {
     dial::segment_hint(ui, |ui, palette| match &hover.kind {
         SegmentKind::FreeSpace { size } => {
             ui.label(egui::RichText::new(t("label.free_space")).color(palette.text));
@@ -1068,8 +1111,13 @@ fn show_tooltip_for(ui: &egui::Ui, tree: &FsTree, hover: &HoverInfo, base_path: 
             let Some(resolved) = absolute.resolve(tree) else {
                 return;
             };
-            let abs = absolute.full_path(tree).display().to_string();
-            ui.label(egui::RichText::new(abs).color(palette.text).monospace());
+            let abs = absolute.full_path(tree);
+            ui.label(
+                egui::RichText::new(abs.display().to_string())
+                    .color(palette.text)
+                    .monospace(),
+            );
+            assistant.hint(ui, &abs, palette);
             ui.add_space(3.);
             ui.label(
                 egui::RichText::new(format!(

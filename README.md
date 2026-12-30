@@ -45,6 +45,17 @@ In the example above, the purple **Textures** folder takes up **9.3%** of **Stud
 | Refresh or rescan | Click **Refresh**. Hold <kbd>Shift</kbd> while clicking to force a full scan. |
 | Change theme or language | Use the bottom-right controls for light, dark or system theme and English or Russian. |
 
+## AI assistance
+
+Click **✦** in the upper right. If Spicy finds Codex, Claude Code or Grok and you’re already signed in, select it and click **Connect**. You can also start Ollama or LM Studio with a chat model, or enter a base URL, model and API key for an OpenAI Chat Completions compatible server.
+
+- **What is this?** in the right-click menu explains what a file or folder might contain, which application uses it and how removal could affect you.
+- **The broom** reviews files and folders on every ring of the current chart. Check the request count before you start. Possible caches and temporary files appear in green. Hover for the reason. The total counts nested items once and excludes free space and **Other**.
+
+**Privacy and cost.** Connecting sends a test request. Analysis shares names, partial paths, sizes and counts. Folder explanations include up to eight child names. Spicy excludes file contents. Installed agents may use paid cloud services. Spicy keeps your API key in memory until you disconnect or close the app.
+
+AI can make mistakes. Check each suggestion before removing anything. The agent never deletes files.
+
 ## Scanning and file sizes
 
 Spicy can scan folders without administrator rights. For a whole NTFS drive, choose **Run as administrator**, approve the Windows prompt and select the drive. Spicy can then read the Master File Table (MFT) directly in read-only mode. If direct access is unavailable, it walks the folders instead. The status bar shows the method and elapsed time.
@@ -124,6 +135,7 @@ Both scanners build the same flat tree with interned names and 12-byte file reco
 ```
 src/
 ├── main.rs            # entry point, mimalloc allocator, dhat gate
+├── ai/                # agent discovery, connections and metadata analysis
 ├── bench.rs           # optional console timing driver
 ├── disks.rs           # Windows fixed-drive enumeration
 ├── i18n.rs            # RU/EN strings, size & count formatters
@@ -138,6 +150,7 @@ src/
 ├── theme.rs           # palette and theme mode
 └── ui/
     ├── app.rs         # SpicyApp (panels and state)
+    ├── app/assistant.rs # agent settings, explanations and review results
     ├── app/toolbar.rs # navigation, breadcrumbs, preferences and tooltips
     ├── dial/          # drive picker, projected geometry and animation
     └── sunburst.rs    # mesh-baked sunburst with hit-testing

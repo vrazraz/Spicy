@@ -22,6 +22,8 @@ enum Tool {
     Refresh,
     Reload,
     Search,
+    Assistant,
+    Analyze,
     Stop,
     Language,
     Theme,
@@ -38,6 +40,8 @@ impl Tool {
             Refresh => (icon::ARROW_CLOCKWISE, "btn.refresh"),
             Reload => (icon::ARROW_CLOCKWISE, "btn.reload_drives"),
             Search => (icon::MAGNIFYING_GLASS, "btn.search"),
+            Assistant => (icon::SPARKLE, "ai.settings"),
+            Analyze => (icon::BROOM, "ai.analyze"),
             Stop => (icon::STOP_CIRCLE, "btn.cancel"),
             Language => (icon::TRANSLATE, "btn.language"),
             Theme => match theme {
@@ -93,6 +97,8 @@ impl SpicyApp {
             Folder => self.run_dial(Action::Pick)?,
             Refresh => self.run_dial(Action::Refresh(ctx.input(|i| i.modifiers.shift)))?,
             Search => self.toggle_search(),
+            Assistant => self.assistant.settings(),
+            Analyze => self.open_review(),
             Stop => self.cancel_scan(),
             Language => i18n::set_lang(match i18n::current() {
                 Lang::Ru => Lang::En,
@@ -115,11 +121,21 @@ impl SpicyApp {
         let enabled = match tool {
             Back => !self.history.is_empty() || !self.current.steps.is_empty(),
             Results => self.tree.is_some(),
+            Analyze => {
+                self.assistant.connected()
+                    && self.sunburst_cache.as_ref().is_some_and(|s| {
+                        s.segments
+                            .iter()
+                            .any(|part| matches!(part.kind, super::SegmentKind::Regular))
+                    })
+            }
             _ => true,
         };
         let active = match tool {
             Home => matches!(self.state, State::Idle),
             Search => self.search_open,
+            Assistant => self.assistant.connected(),
+            Analyze => self.assistant.has_report(),
             _ => false,
         };
         let (glyph, hint) = tool.appearance(self.theme_mode);
@@ -143,7 +159,13 @@ impl SpicyApp {
             };
             dial::button_hover(ui, rect.shrink(inset));
         }
-        let fg = if active { pal.accent } else { pal.text };
+        let fg = if tool == Analyze && active {
+            super::assistant::green(ui.visuals().dark_mode)
+        } else if active {
+            pal.accent
+        } else {
+            pal.text
+        };
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -182,10 +204,12 @@ impl SpicyApp {
             .show(ctx, |ui| {
                 let side = ui.text_style_height(&egui::TextStyle::Body) + 10.;
                 let viewing = matches!(self.state, State::Viewing);
-                let right: &[Tool] = if viewing {
-                    &[Refresh, Folder, Search]
+                let right: &[Tool] = if viewing && self.assistant.connected() {
+                    &[Assistant, Analyze, Refresh, Folder, Search]
+                } else if viewing {
+                    &[Assistant, Refresh, Folder, Search]
                 } else {
-                    &[Reload, Folder]
+                    &[Assistant, Reload, Folder]
                 };
                 ui.spacing_mut().item_spacing.x = GAP;
                 ui.horizontal(|ui| {
@@ -419,7 +443,8 @@ mod tests {
     fn all_tools_have_an_icon_and_a_hint_in_every_theme() {
         use Tool::*;
         for tool in [
-            Home, Back, Results, Folder, Refresh, Reload, Search, Stop, Language, Theme,
+            Home, Back, Results, Folder, Refresh, Reload, Search, Stop, Language, Theme, Assistant,
+            Analyze,
         ] {
             for theme in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
                 let (glyph, hint) = tool.appearance(theme);

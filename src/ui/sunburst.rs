@@ -104,6 +104,35 @@ pub struct BakedSunburst {
     pub center: Pos2,
 }
 
+// Only recolor on a completed review or reset. Keep the camera, active
+// animation and picking geometry intact, including after a window resize.
+pub(super) fn highlight(
+    data: &mut SunburstData,
+    baked: Option<&mut BakedSunburst>,
+    marked: &[bool],
+) {
+    for (i, segment) in data.segments.iter_mut().enumerate() {
+        if matches!(segment.kind, SegmentKind::Regular) {
+            segment.color = match marked.get(i) {
+                None => color_for(&segment.path),
+                Some(true) => Color32::from_rgb(0, 236, 128),
+                Some(false) => Color32::from_rgb(110, 121, 142),
+            };
+        } else if matches!(segment.kind, SegmentKind::Aggregate { .. })
+            && !segment.path.steps.is_empty()
+        {
+            segment.color = if marked.is_empty() {
+                color_for(&segment.path).lerp_to_gamma(Color32::from_gray(196), 0.48)
+            } else {
+                Color32::from_gray(150)
+            };
+        }
+    }
+    if let Some(baked) = baked {
+        baked.wheel.recolor(data.segments.iter().map(|s| s.color));
+    }
+}
+
 struct LevelRadii {
     r0: f32,
     r1: f32,
@@ -432,6 +461,47 @@ fn hsl_to_color32(h: f32, s: f32, l: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_a_review_restores_nested_colors_and_preserves_free_space() {
+        let mut tree = FsTree {
+            display_root: "C:\\".into(),
+            dirs: vec![],
+            files: vec![],
+            names: Default::default(),
+            children: vec![],
+        };
+        let dir = tree.names.intern("Example");
+        let file = tree.names.intern("data_0");
+        tree.dirs.push(crate::scan::tree::FlatDir {
+            name: dir,
+            size: 100_000,
+            children_end: 1,
+            ..Default::default()
+        });
+        tree.dirs.push(crate::scan::tree::FlatDir {
+            name: dir,
+            size: 100_000,
+            children_start: 1,
+            children_end: 2,
+            ..Default::default()
+        });
+        tree.files
+            .push(crate::scan::tree::FlatFile::new(file, 100_000));
+        tree.children
+            .extend([ChildRef::Subdir(1), ChildRef::File(0)]);
+        let mut data = build_sunburst(&tree, 0, Some(50_000));
+        let colors =
+            |data: &SunburstData| data.segments.iter().map(|s| s.color).collect::<Vec<_>>();
+        let original = colors(&data);
+        assert_eq!(original.len(), 3);
+        let mut baked = bake(&data, Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.)));
+        highlight(&mut data, Some(&mut baked), &[false, true, false]);
+        assert_eq!(data.segments[1].color, Color32::from_rgb(0, 236, 128));
+        assert_eq!(data.segments[2].color, FREE_SPACE_COLOR);
+        highlight(&mut data, Some(&mut baked), &[]);
+        assert_eq!(colors(&data), original);
+    }
 
     #[test]
     fn chart_hub_fits_above_an_expanded_search_panel() {

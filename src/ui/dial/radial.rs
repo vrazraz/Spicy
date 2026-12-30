@@ -122,6 +122,13 @@ pub(in crate::ui) struct Wheel {
 }
 
 impl Wheel {
+    pub(in crate::ui) fn recolor(&mut self, colors: impl Iterator<Item = Color>) {
+        for (part, color) in self.parts.iter_mut().zip(colors) {
+            part.color = color;
+        }
+        self.last_frame = None;
+    }
+
     pub fn new(
         center: Pos2,
         radius: f32,
